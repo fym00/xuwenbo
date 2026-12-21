@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>兵杀 · 战术博弈 H5</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Command Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">兵杀</span>
+        <span class="brand-sub">TACTICAL RPS</span>
+      </div>
+      <div class="topbar-meta" id="topbar-meta"></div>
+      <div class="topbar-actions">
+        <button id="btn-sound" class="icon-btn" title="音效开关" aria-label="音效开关">🔊</button>
+        <button id="btn-codex" class="pill-btn">图鉴 / 规则</button>
+      </div>
+    </header>
+
+    <!-- Toast Container -->
+    <div id="toast" class="toast hidden"></div>
+
+    <!-- SCREEN 1: HOME / LOBBY -->
+    <main id="screen-home" class="screen screen-home">
+      <section class="hero-banner">
+        <div class="banner-tag">1D 纵深 × Z轴制空 × 石头剪刀布</div>
+        <h1 class="banner-title">兵 杀</h1>
+        <p class="banner-desc">
+          三选一身份暗牌出战，以猜拳争夺行动点，在 X 轴进退与 Z 轴制空中用 16 名特色兵种与星座英雄决出胜负。
+        </p>
+      </section>
+
+      <section class="lobby-card">
+        <div class="form-row">
+          <label class="field-label" for="input-name">指挥官代号</label>
+          <input id="input-name" class="text-input" type="text" maxlength="12" placeholder="输入昵称（如：老王）" />
+        </div>
+
+        <label class="toggle-row">
+          <input id="chk-zodiac" type="checkbox" checked />
+          <span class="toggle-box"></span>
+          <span class="toggle-text">
+            <strong>包含星座加强角色</strong>
+            <small>加入射手座、金牛座、天蝎座、双子座（共16名角色）</small>
+          </span>
+        </label>
+
+        <div class="primary-actions">
+          <button id="btn-create-pvp" class="btn btn-amber btn-lg">
+            <span>⚔️ 创建双人联机房间</span>
+          </button>
+          <button id="btn-create-ai" class="btn btn-cyan btn-lg">
+            <span>🤖 单人 AI 人机练习</span>
+          </button>
+        </div>
+
+        <div class="divider"><span>或加入好友房间</span></div>
+
+        <div class="join-row">
+          <input id="input-room" class="text-input room-input" type="text" maxlength="4" placeholder="4位房间号" />
+          <button id="btn-join-pvp" class="btn btn-outline">加入对战</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- SCREEN 2: WAITING ROOM -->
+    <main id="screen-waiting" class="screen screen-waiting hidden">
+      <section class="waiting-card">
+        <div class="waiting-label">联机房间已创建 · 等待对手加入</div>
+        <div class="room-code-display" id="waiting-code">----</div>
+        <div class="waiting-options" id="waiting-options"></div>
+        <div class="waiting-actions">
+          <button id="btn-copy-link" class="btn btn-amber">📋 复制邀请链接</button>
+          <button id="btn-copy-code" class="btn btn-outline">复制房间号</button>
+        </div>
+        <p class="waiting-tip">将链接或房间号发给好友，在手机或电脑浏览器打开即可直接进入三选一选角！</p>
+        <button id="btn-leave-waiting" class="btn btn-ghost">返回大厅</button>
+      </section>
+    </main>
+
+    <!-- SCREEN 3: DRAFT (3-pick-1) -->
+    <main id="screen-draft" class="screen screen-draft hidden">
+      <div class="draft-header">
+        <h2>秘密抽取身份牌 · 三选一</h2>
+        <p id="draft-status">请从以下 3 名角色中选择 1 名作为本局出战身份</p>
+      </div>
+      <div id="draft-grid" class="draft-grid"></div>
+    </main>
+
+    <!-- SCREEN 4: BATTLE ARENA -->
+    <main id="screen-battle" class="screen screen-battle hidden">
+      <div class="battle-layout">
+        <!-- Main Tactical Column -->
+        <div class="battle-main">
+          <!-- Enemy & Self Compact HUD -->
+          <section class="hud-strip">
+            <div id="hud-me" class="hud-card hud-me" title="点击查看详情"></div>
+            <div class="hud-vs">
+              <div class="round-pill" id="round-pill">第 1 局</div>
+              <div class="dist-pill" id="dist-pill">ΔX 0 · ΔZ 0</div>
+            </div>
+            <div id="hud-enemy" class="hud-card hud-enemy" title="点击查看详情"></div>
+          </section>
+
+          <!-- 2D Side-View Tactical Grid (X: -6..6, Z: 2..0) -->
+          <section class="arena-panel">
+            <div class="arena-head">
+              <span class="arena-label">战术沙盘（X轴 -6~+6 · Z轴 0~2）</span>
+              <span id="arena-hint" class="arena-hint"></span>
+            </div>
+            <div id="battlefield" class="battlefield"></div>
+          </section>
+
+          <!-- Instant Free Actions Bar (Time Bomb / Golden Shield) -->
+          <section id="instant-bar" class="instant-bar hidden"></section>
+
+          <!-- Interactive Command Deck (RPS / Action / Block Duel / Gameover) -->
+          <section id="command-deck" class="command-deck"></section>
+        </div>
+
+        <!-- Battle Log Sidebar / Mobile Drawer -->
+        <aside class="log-panel">
+          <div class="log-header">
+            <span>战况记录</span>
+            <button id="btn-exit-battle" class="mini-btn">退出</button>
+          </div>
+          <div id="battle-log" class="battle-log"></div>
+        </aside>
+      </div>
+    </main>
+
+    <!-- Clash Banner Overlay -->
+    <div id="clash-overlay" class="clash-overlay hidden"></div>
+
+    <!-- Modal (Hero Codex / Unit Inspect / Rules) -->
+    <div id="modal-backdrop" class="modal-backdrop hidden">
+      <div class="modal-sheet">
+        <div class="modal-head">
+          <h3 id="modal-title">图鉴与规则</h3>
+          <button id="modal-close" class="icon-btn">✕</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/shared/heroes.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

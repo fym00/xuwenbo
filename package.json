@@ -1,0 +1,17 @@
+{
+  "name": "bingsha-h5",
+  "version": "1.0.0",
+  "description": "《兵杀》双人联机战术H5网页游戏",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/engine.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
