@@ -158,11 +158,11 @@ function aiChooseAction(state, aiId) {
     }
   }
 
-  // 11. Sagittarius kiting if close (horizontal retreat or vertical lift to Z1)
+  // 11. Sagittarius kiting if close (horizontal retreat or jump/fly to Z1)
   if (unit.heroId === 'sagittarius' && oppBody && Math.abs(myBody.x - oppBody.x) <= 2 && Math.random() < 0.45) {
-    const vertAct = actions.find(a => a.type === 'move_vertical');
-    if (myBody.z === 0 && vertAct) {
-      executeAction(state, aiId, { type: 'move_vertical', bodyIndex: vertAct.bodyIndex });
+    const upAct = actions.find(a => a.type === 'move_vertical' || a.type === 'jump');
+    if (myBody.z === 0 && upAct) {
+      executeAction(state, aiId, { type: upAct.type, bodyIndex: upAct.bodyIndex });
       return true;
     }
     const moveAct = actions.find(a => a.type === 'move');
@@ -195,10 +195,10 @@ function aiChooseAction(state, aiId) {
     return true;
   }
 
-  // 13. Match enemy Z-height via vertical movement if horizontally close
-  const vertAct = actions.find(a => a.type === 'move_vertical');
-  if (vertAct && oppBody && myBody.z !== oppBody.z && Math.abs(myBody.x - oppBody.x) <= 1) {
-    executeAction(state, aiId, { type: 'move_vertical', bodyIndex: vertAct.bodyIndex });
+  // 13. Jump or adjust flight height to reach opponent at a different Z-level
+  const vertOrJump = actions.find(a => a.type === 'move_vertical' || a.type === 'jump');
+  if (vertOrJump && oppBody && myBody.z !== oppBody.z && Math.abs(myBody.x - oppBody.x) <= 1) {
+    executeAction(state, aiId, { type: vertOrJump.type, bodyIndex: vertOrJump.bodyIndex });
     return true;
   }
 
@@ -219,7 +219,13 @@ function aiChooseAction(state, aiId) {
     return true;
   }
 
-  // Fallback
+  // 15. Fallback: land if mid-jump with nothing in range, or c4
+  const landAct = actions.find(a => a.type === 'land');
+  if (landAct) {
+    executeAction(state, aiId, { type: 'land', bodyIndex: landAct.bodyIndex });
+    return true;
+  }
+
   const c4 = actions.find(a => a.type === 'skill' && a.skillId === 'c4_pack');
   if (c4) {
     executeAction(state, aiId, { type: 'skill', skillId: 'c4_pack', dir: -1 });

@@ -478,6 +478,8 @@
       grenade: '手榴弹'
     };
     chips.push(`<span class="chip">${weaponLabelMap[unit.weapon] || unit.weapon}</span>`);
+    if (unit.bodies.some(b => b.alive && b.isJumping)) chips.push(`<span class="chip chip-warn">🦘滞空跳跃</span>`);
+    else if (unit.canFly && unit.bodies.some(b => b.alive && b.z > 0)) chips.push(`<span class="chip chip-good">✈️飞行中</span>`);
     if (unit.winStreak > 1) chips.push(`<span class="chip chip-warn">🔥${unit.winStreak}连胜</span>`);
     if (unit.ammo > 0) chips.push(`<span class="chip chip-warn">🔫上膛${unit.ammo}</span>`);
     if (unit.blockShields > 0) chips.push(`<span class="chip chip-good">🛡️护盾×${unit.blockShields}</span>`);
@@ -742,11 +744,12 @@
         }
       }
 
+      const isJumpingNow = me.unit.bodies.some(b => b.alive && b.isJumping);
       deck.innerHTML = `
         <div class="deck-head">
           <div>
-            <div class="deck-title" style="color:var(--amber)">⚡ 你的行动回合（请选择 1 项行动）</div>
-            <div class="deck-sub">执行后进入下一局猜拳</div>
+            <div class="deck-title" style="color:var(--amber)">${isJumpingNow ? '🦘 滞空跳跃回合（可攻击或释放技能）' : '⚡ 你的行动回合（请选择 1 项行动）'}</div>
+            <div class="deck-sub">${isJumpingNow ? '猜拳获胜！可打对面一次或放一次技能，行动结束后落回地面 Z0' : '执行后进入下一局猜拳'}</div>
           </div>
         </div>
         <div class="action-grid">${cardsHtml}</div>
@@ -878,7 +881,7 @@
           <li><strong>三选一选角</strong>：每人随机抽取3张身份牌，秘密选定1张出战。</li>
           <li><strong>石头剪刀布抢行动点</strong>：每局双方同时出拳，赢家获1次行动，输家无法行动，平局重猜（不中断连胜）。</li>
           <li><strong>一维X轴 + Z轴两层制空</strong>：战场范围 X∈[-6, +6]、高度仅两层 Z∈{0, 1}（Z0 地面 / Z1 空中）。普通角色从 (0,0) 出发，手雷兵/射手座后撤2格（-2/+2），天蝎座开局直接在 (0,1)。</li>
-          <li><strong>水平与垂直移动</strong>：猜拳获胜后，所有角色除水平移动（默认1格、速度+1可移2格）外，均可消耗1次行动进行<strong>垂直移动</strong>（在 Z0 与 Z1 间切换）。</li>
+          <li><strong>跳跃 vs 飞行</strong>：地面角色获胜后可选择<strong>跳跃</strong>（跳至 Z1 滞空），下局猜拳<strong>获胜</strong>即可在空中攻击对面一次或放一次技能（随后落回地面），<strong>失败</strong>则直接落回地面；真正具备飞行能力的角色（空袭兵起飞、天蝎座、飞升后的射手座）可持续滞空，猜拳失败不会坠落。</li>
           <li><strong>攻距与高度</strong>：常规近战（刀/拳/医疗箱/武士刀/双子）需 ΔX≤1 且同高度（ΔZ=0）；空袭兵肘击为距离1（ΔX+ΔZ≤1）；天蝎座蝎尾可跨1格高度向下蛰刺（ΔX≤1, ΔZ≤1）；枪械远程（ΔX≤5）与神弓/手枪（全图）无视高度。</li>
           <li><strong>基础伤害与高优先级</strong>：拾枪/拾刀基础伤害为2；工程师炮台每局猜拳后高优自动攻击；手枪兵5层/7层上膛「抹除」为最高优先级，无视一切护盾、金甲与格挡。</li>
         </ul>

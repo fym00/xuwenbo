@@ -161,32 +161,61 @@ async function runTests() {
     assert.strictEqual(s.players[1].unit.bodies[0].z, 0);
   }
 
-  console.log('5b. Testing universal vertical move for ground melee heroes (dodge Z0 melee & pursue to Z1)...');
+  console.log('5b. Testing Jump (non-flying: win RPS -> attack/skill then land; lose RPS -> fall to ground) vs Flying...');
   {
-    const s = setupDuel('katana', 'combo');
-    // P2 (Combo) wins RPS -> has dedicated move_vertical option immediately
+    const s = setupDuel('katana', 'airstrike');
+    // P2 (Airstrike) takes off to Z=1 (true flyer!)
     winRps(s, 'p2');
-    const p2Acts = getAvailableActions(s, 'p2');
-    assert.ok(p2Acts.some(a => a.type === 'move_vertical' && a.enabled), 'Ground hero must have vertical move option');
-    assert.ok(executeAction(s, 'p2', { type: 'move_vertical', bodyIndex: 0 }).ok);
+    executeAction(s, 'p2', { type: 'step1' });
+    assert.strictEqual(s.players[1].unit.canFly, true);
     assert.strictEqual(s.players[1].unit.bodies[0].z, 1);
 
-    // P1 (Katana) does step1 blade at Z=0 -> cannot melee Combo at Z=1
+    // P1 (Katana) wins RPS -> Airstrike (true flyer) must NOT fall when losing RPS!
     winRps(s, 'p1');
+    assert.strictEqual(s.players[1].unit.bodies[0].z, 1, 'True flyer stays at Z1 on RPS loss');
     executeAction(s, 'p1', { type: 'step1' });
-    winRps(s, 'p1');
-    const p1ActsAtZ0 = getAvailableActions(s, 'p1');
-    const atkAtZ0 = p1ActsAtZ0.find(a => a.type === 'attack');
-    assert.strictEqual(atkAtZ0.enabled, false, 'Ground melee at Z0 should not hit airborne Z1 target');
 
-    // P1 uses move_vertical to climb to Z=1 -> next turn melee connects!
-    assert.ok(executeAction(s, 'p1', { type: 'move_vertical', bodyIndex: 0 }).ok);
-    assert.strictEqual(s.players[0].unit.bodies[0].z, 1);
+    // P1 at Z=0 cannot melee flying Airstrike at Z=1, so P1 JUMPS to Z=1!
     winRps(s, 'p1');
-    const atkAtZ1 = getAvailableActions(s, 'p1').find(a => a.type === 'attack');
-    assert.strictEqual(atkAtZ1.enabled, true, 'Melee at Z1 should hit target at Z1');
+    const p1ActsGround = getAvailableActions(s, 'p1');
+    assert.strictEqual(p1ActsGround.find(a => a.type === 'attack').enabled, false);
+    assert.ok(p1ActsGround.some(a => a.type === 'jump' && a.enabled), 'Ground hero must have jump option');
+    assert.ok(executeAction(s, 'p1', { type: 'jump', bodyIndex: 0 }).ok);
+    assert.strictEqual(s.players[0].unit.bodies[0].z, 1);
+    assert.strictEqual(s.players[0].unit.bodies[0].isJumping, true);
+
+    // Case A: P1 LOSES next RPS -> P1 immediately falls back to ground Z=0!
+    winRps(s, 'p2');
+    assert.strictEqual(s.players[0].unit.bodies[0].z, 0, 'Jumper must fall to Z0 when losing next RPS');
+    assert.strictEqual(s.players[0].unit.bodies[0].isJumping, false);
+    executeAction(s, 'p2', { type: 'attack', bodyIndex: 0, targetType: 'body', targetBodyIndex: 0 }); // elbow 1 dmg
+
+    // Case B: P1 jumps again and WINS next RPS -> no horizontal walk in mid-air, CAN attack Z1 flyer or cast skill, then lands at Z=0!
+    winRps(s, 'p1');
+    assert.ok(executeAction(s, 'p1', { type: 'jump', bodyIndex: 0 }).ok);
+    assert.strictEqual(s.players[0].unit.bodies[0].z, 1);
+    assert.strictEqual(s.players[0].unit.bodies[0].isJumping, true);
+
+    winRps(s, 'p1');
+    const midAirActs = getAvailableActions(s, 'p1');
+    assert.strictEqual(midAirActs.some(a => a.type === 'move'), false, 'Cannot walk horizontally while mid-jump');
+    assert.strictEqual(midAirActs.find(a => a.type === 'attack').enabled, true, 'Mid-jump attack can hit Z1 flyer');
+    assert.ok(midAirActs.some(a => a.type === 'skill' && a.skillId === 'draw_katana' && a.enabled), 'Can cast skill mid-jump');
+
+    // Execute mid-jump attack -> hits Airstrike for 2 dmg (8 -> 6) and automatically lands back at Z=0!
     assert.ok(executeAction(s, 'p1', { type: 'attack', bodyIndex: 0, targetType: 'body', targetBodyIndex: 0 }).ok);
-    assert.strictEqual(s.players[1].unit.bodies[0].hp, 8);
+    assert.strictEqual(s.players[1].unit.bodies[0].hp, 6);
+    assert.strictEqual(s.players[0].unit.bodies[0].z, 0, 'Jumper lands back at Z0 after airborne attack');
+    assert.strictEqual(s.players[0].unit.bodies[0].isJumping, false);
+
+    // Case C: Jump -> win RPS -> cast skill mid-air -> lands back at Z=0!
+    winRps(s, 'p1');
+    assert.ok(executeAction(s, 'p1', { type: 'jump', bodyIndex: 0 }).ok);
+    winRps(s, 'p1');
+    assert.ok(executeAction(s, 'p1', { type: 'skill', skillId: 'draw_katana' }).ok);
+    assert.strictEqual(s.players[0].unit.weapon, 'katana');
+    assert.strictEqual(s.players[0].unit.bodies[0].z, 0, 'Jumper lands back at Z0 after airborne skill');
+    assert.strictEqual(s.players[0].unit.bodies[0].isJumping, false);
   }
 
   console.log('6. Testing Gemini (双子双体分控 & 聚合)...');

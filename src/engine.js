@@ -132,11 +132,11 @@ function createUnitForHero(heroId, playerIndex) {
   const bodies =
     heroId === 'gemini'
       ? [
-          { id: 'A', label: '双子A', hp: 3, maxHp: 3, x: startX, z: 0, alive: true },
-          { id: 'B', label: '双子B', hp: 3, maxHp: 3, x: startX, z: 0, alive: true }
+          { id: 'A', label: '双子A', hp: 3, maxHp: 3, x: startX, z: 0, isJumping: false, alive: true },
+          { id: 'B', label: '双子B', hp: 3, maxHp: 3, x: startX, z: 0, isJumping: false, alive: true }
         ]
       : [
-          { id: 'main', label: hero.name, hp: hero.hp, maxHp: hero.hp, x: startX, z: startZ, alive: true }
+          { id: 'main', label: hero.name, hp: hero.hp, maxHp: hero.hp, x: startX, z: startZ, isJumping: false, alive: true }
         ];
 
   return {
@@ -163,7 +163,7 @@ function createUnitForHero(heroId, playerIndex) {
     timeBombTargetId: null, // placed on opponent playerId
     goldenShieldsLeft: heroId === 'taurus' ? 6 : 0,
     goldenShieldActive: false,
-    canFly: true,
+    canFly: heroId === 'scorpio',
     maxZ: BOARD_MAX_Z,
     ascended: false, // 射手座飞升
     poisonedBy: null, // playerId of scorpio/learner who poisoned this unit
@@ -242,7 +242,6 @@ function checkSagittariusAscend(state) {
     if (!isPlayerAlive(p)) continue;
     if (p.unit.heroId !== 'sagittarius' || p.unit.ascended) continue;
     const myBody = p.unit.bodies[0];
-    if (myBody.z >= BOARD_MAX_Z) continue;
     const opp = getOpponent(state, p.id);
     if (!opp || !isPlayerAlive(opp)) continue;
     const closeEnemy = opp.unit.bodies.some(eb => eb.alive && Math.abs(eb.x - myBody.x) <= 1);
@@ -251,7 +250,8 @@ function checkSagittariusAscend(state) {
       p.unit.canFly = true;
       p.unit.maxZ = BOARD_MAX_Z;
       myBody.z = BOARD_MAX_Z;
-      addLog(state, `${p.name}【射手座】触发〔飞升〕！瞬间升空至 (${myBody.x}, z=${BOARD_MAX_Z})！`, 'skill');
+      myBody.isJumping = false;
+      addLog(state, `${p.name}【射手座】触发〔飞升〕！瞬间升空并持续飞行于 (${myBody.x}, z=${BOARD_MAX_Z})！`, 'skill');
       setLastEvent(state, 'ascend', { playerId: p.id });
     }
   }
@@ -351,7 +351,11 @@ function canHitTarget(attackerUnit, attackerBody, targetBody) {
   if (weapon === 'elbow') {
     return dx + dz <= 1; // Airstrike elbow distance 1 (hits directly below or horizontally adjacent)
   }
-  // Standard melee (blade, katana, fist, medkit, shield, twin_strike) requires same height Z
+  // Jumping melee attack can strike both aerial Z1 and ground Z0 targets within dx <= 1!
+  if (attackerBody.isJumping) {
+    return dx <= 1 && dz <= 1;
+  }
+  // Grounded/regular melee (blade, katana, fist, medkit, shield, twin_strike) requires same height Z
   return dx <= 1 && dz === 0;
 }
 
@@ -464,6 +468,7 @@ function applyDamage(state, attackerId, defenderId, bodyIndex, rawDamage, option
             maxHp: Math.max(mergedHp, 5),
             x: otherBody.x,
             z: otherBody.z,
+            isJumping: !!otherBody.isJumping,
             alive: true
           }
         ];
@@ -648,6 +653,17 @@ function submitRps(state, playerId, choice) {
       addLog(state, `❄️ ${loser.name} 连胜中断，机枪〔预热〕失效！`, 'debuff');
     }
 
+    // If the RPS loser was mid-jump (non-flying), they immediately fall back to ground Z=0!
+    if (!loser.unit.canFly) {
+      for (const body of loser.unit.bodies) {
+        if (body.alive && body.isJumping) {
+          body.isJumping = false;
+          body.z = 0;
+          addLog(state, `⬇️ ${loser.name}（${body.label}）猜拳失败，从空中落回地面 (${body.x}, z=0)！`, 'move');
+        }
+      }
+    }
+
     state.rps.lastReveal = {
       round: state.round,
       choices: { [p1.id]: c1, [p2.id]: c2 },
@@ -802,9 +818,25 @@ function getAvailableActions(state, playerId) {
   const oppBodies = opp && isPlayerAlive(opp) ? getAliveBodies(opp.unit) : [];
   const speed = getUnitSpeed(unit);
 
-  // 1. Movement options per alive body (Horizontal X + dedicated Vertical Z0 <-> Z1)
+  // 1. Movement & Jump options per alive body
   for (const { body, index: bodyIndex } of aliveBodies) {
     const prefix = aliveBodies.length > 1 ? `[${body.label}] ` : '';
+
+    // Jumping body (non-flying, currently mid-air at Z=1 after winning next RPS):
+    // Cannot walk horizontally in mid-air; can attack or cast a skill (or fallback land to Z0).
+    if (body.isJumping && !unit.canFly) {
+      actions.push({
+        type: 'land',
+        bodyIndex,
+        label: `${prefix}落地 (返回 Z0)`,
+        desc: '放弃空中攻击/技能，直接落回地面 Z0',
+        category: 'move',
+        enabled: true,
+        target: { x: body.x, z: 0 }
+      });
+      continue;
+    }
+
     const moveTargets = [];
     for (let dx = -speed; dx <= speed; dx++) {
       if (dx === 0) continue;
@@ -823,17 +855,29 @@ function getAvailableActions(state, playerId) {
       targets: moveTargets
     });
 
-    const nextZ = body.z === 0 ? 1 : 0;
-    const zArrow = nextZ === 1 ? '↑ 升至 Z1' : '↓ 降至 Z0';
-    actions.push({
-      type: 'move_vertical',
-      bodyIndex,
-      label: `${prefix}垂直移动 (${zArrow})`,
-      desc: nextZ === 1 ? '沿 Z 轴升空至 Z1，可规避地面近战' : '沿 Z 轴降落至地面 Z0',
-      category: 'move',
-      enabled: true,
-      target: { x: body.x, z: nextZ }
-    });
+    if (unit.canFly) {
+      const nextZ = body.z === 0 ? 1 : 0;
+      const zArrow = nextZ === 1 ? '↑ 升空至 Z1' : '↓ 降落至 Z0';
+      actions.push({
+        type: 'move_vertical',
+        bodyIndex,
+        label: `${prefix}飞行高度 (${zArrow})`,
+        desc: nextZ === 1 ? '飞行单位升空至 Z1 并持续滞空' : '飞行单位降落至地面 Z0',
+        category: 'move',
+        enabled: true,
+        target: { x: body.x, z: nextZ }
+      });
+    } else if (body.z === 0) {
+      actions.push({
+        type: 'jump',
+        bodyIndex,
+        label: `${prefix}跳跃 (跳至 Z1)`,
+        desc: '跳起滞空至 Z1：下局猜拳获胜可打对面一次或放技能，失败则落回地面',
+        category: 'move',
+        enabled: true,
+        target: { x: body.x, z: 1 }
+      });
+    }
   }
 
   // 2. Basic Attack (except grenade which uses throw_grenade)
@@ -1104,6 +1148,11 @@ function executeAction(state, playerId, payload) {
   const hero = HERO_MAP[unit.heroId];
 
   const available = getAvailableActions(state, playerId);
+  const wasJumpingIndices = unit.canFly
+    ? []
+    : unit.bodies
+        .map((b, idx) => (b.alive && b.isJumping ? idx : -1))
+        .filter(idx => idx >= 0);
 
   // Step 1 locked action
   if (payload.type === 'step1') {
@@ -1129,8 +1178,9 @@ function executeAction(state, playerId, payload) {
       case 'takeoff':
         unit.weapon = 'elbow';
         unit.canFly = true;
-        unit.maxZ = 1;
-        unit.bodies[0].z = 1;
+        unit.maxZ = BOARD_MAX_Z;
+        unit.bodies[0].z = BOARD_MAX_Z;
+        unit.bodies[0].isJumping = false;
         addLog(state, `🚀 ${player.name} 执行锁定技〔起飞〕，升空至 (${unit.bodies[0].x}, z=1)！`, 'skill');
         break;
       case 'pickup_mg':
@@ -1153,18 +1203,53 @@ function executeAction(state, playerId, payload) {
         unit.weapon = 'blade';
     }
     setLastEvent(state, 'step1', { playerId });
-    return concludeAction(state);
+    return concludeAction(state, player, wasJumpingIndices);
   }
 
   if (!unit.step1Done) {
     return { error: '必须先执行首步锁定技' };
   }
 
-  // Move action (horizontal X or vertical Z0 <-> Z1)
+  // Jump action (for non-flying units on ground Z=0)
+  if (payload.type === 'jump') {
+    const bodyIndex = payload.bodyIndex || 0;
+    const body = unit.bodies[bodyIndex];
+    if (!body || !body.alive) return { error: '无效的身体' };
+    if (unit.canFly) return { error: '飞行单位请直接切换飞行高度' };
+    if (body.z !== 0) return { error: '当前已在空中，无法重复跳跃' };
+    body.z = BOARD_MAX_Z;
+    body.isJumping = true;
+    addLog(
+      state,
+      `🦘 ${player.name}（${body.label}）纵身跳起至 (${body.x}, z=1)！（下局猜拳获胜可空中攻击或放技能，失败则落回地面）`,
+      'move'
+    );
+    setLastEvent(state, 'move', { playerId, bodyIndex, x: body.x, z: body.z });
+    checkSagittariusAscend(state);
+    return concludeAction(state, player, wasJumpingIndices);
+  }
+
+  // Land action (fallback for jumping unit to drop back to ground Z=0)
+  if (payload.type === 'land') {
+    const bodyIndex = payload.bodyIndex || 0;
+    const body = unit.bodies[bodyIndex];
+    if (!body || !body.alive) return { error: '无效的身体' };
+    if (body.z === 0) return { error: '已在地面' };
+    body.z = 0;
+    body.isJumping = false;
+    addLog(state, `⬇️ ${player.name}（${body.label}）主动落回地面 (${body.x}, z=0)。`, 'move');
+    setLastEvent(state, 'move', { playerId, bodyIndex, x: body.x, z: 0 });
+    return concludeAction(state, player, wasJumpingIndices);
+  }
+
+  // Move action (horizontal X, or vertical Z0 <-> Z1 for true flyers)
   if (payload.type === 'move' || payload.type === 'move_vertical') {
     const bodyIndex = payload.bodyIndex || 0;
     const body = unit.bodies[bodyIndex];
     if (!body || !body.alive) return { error: '无效的身体' };
+    if (body.isJumping && !unit.canFly) {
+      return { error: '跳跃滞空中无法水平移动，请选择攻击、释放技能或落地' };
+    }
     const speed = getUnitSpeed(unit);
     const nx = payload.type === 'move_vertical' ? body.x : Number(payload.x);
     const nz = payload.type === 'move_vertical' ? (body.z === 0 ? 1 : 0) : Number(payload.z);
@@ -1173,6 +1258,9 @@ function executeAction(state, playerId, payload) {
     }
     const dx = Math.abs(nx - body.x);
     const dz = Math.abs(nz - body.z);
+    if (dz > 0 && !unit.canFly) {
+      return { error: '非飞行角色请使用「跳跃」' };
+    }
     if ((dx === 0 && dz === 0) || (dx > 0 && dz > 0) || dx > speed || dz > 1) {
       return { error: '非法移动步数' };
     }
@@ -1182,13 +1270,13 @@ function executeAction(state, playerId, payload) {
     addLog(
       state,
       isVertical
-        ? `🪜 ${player.name}（${body.label}）垂直移动至 (${nx}, z=${nz})。`
+        ? `✈️ ${player.name}（${body.label}）飞行调整高度至 (${nx}, z=${nz})。`
         : `🏃 ${player.name}（${body.label}）水平移动至 (${nx}, z=${nz})。`,
       'move'
     );
     setLastEvent(state, 'move', { playerId, bodyIndex, x: nx, z: nz });
     checkSagittariusAscend(state);
-    return concludeAction(state);
+    return concludeAction(state, player, wasJumpingIndices);
   }
 
   // Basic attack
@@ -1206,7 +1294,7 @@ function executeAction(state, playerId, payload) {
       consumeWeaponUse(state, player);
       addLog(state, `💥 ${player.name} 摧毁了 ${opp.name} 的1座炮台！（剩余 ${opp.unit.turrets.length} 座）`, 'attack');
       setLastEvent(state, 'turret_destroyed', { attackerId: playerId, defenderId: opp.id });
-      return concludeAction(state);
+      return concludeAction(state, player, wasJumpingIndices);
     }
 
     const targetBodyIndex = payload.targetBodyIndex || 0;
@@ -1215,13 +1303,19 @@ function executeAction(state, playerId, payload) {
     if (!canHitTarget(unit, body, targetBody)) return { error: '目标不在攻击距离内' };
 
     const dmg = computeAttackDamage(player, body, targetBody);
-    const weaponLabel = unit.weapon === 'katana' ? '武士刀' : unit.weapon === 'bow' ? '神射' : '普通攻击';
+    const weaponLabel = body.isJumping
+      ? '空中扑击'
+      : unit.weapon === 'katana'
+      ? '武士刀'
+      : unit.weapon === 'bow'
+      ? '神射'
+      : '普通攻击';
     consumeWeaponUse(state, player);
     applyDamage(state, playerId, opp.id, targetBodyIndex, dmg, {
       source: weaponLabel,
       canTriggerOnHit: true
     });
-    return concludeAction(state);
+    return concludeAction(state, player, wasJumpingIndices);
   }
 
   // Throw grenade
@@ -1245,7 +1339,7 @@ function executeAction(state, playerId, payload) {
     if (state.phase === 'action' && Math.abs(body.x - tx) + body.z <= 1) {
       applyDamage(state, playerId, playerId, 0, 1, { source: '手榴弹溅射' });
     }
-    return concludeAction(state);
+    return concludeAction(state, player, wasJumpingIndices);
   }
 
   // Skills
@@ -1409,7 +1503,7 @@ function executeAction(state, playerId, payload) {
         return { error: '未实现的技能' };
     }
 
-    return concludeAction(state);
+    return concludeAction(state, player, wasJumpingIndices);
   }
 
   return { error: '未知行动类型' };
@@ -1426,7 +1520,20 @@ function consumeWeaponUse(state, player) {
   }
 }
 
-function concludeAction(state) {
+function concludeAction(state, actingPlayer, landIndices = []) {
+  // Non-flying jumping bodies land back to ground Z=0 after finishing their mid-air action
+  if (actingPlayer && actingPlayer.unit && !actingPlayer.unit.canFly && landIndices.length > 0) {
+    for (const idx of landIndices) {
+      const b = actingPlayer.unit.bodies[idx];
+      if (b && b.alive && b.isJumping) {
+        b.isJumping = false;
+        if (b.z > 0) {
+          b.z = 0;
+          addLog(state, `⬇️ ${actingPlayer.name}（${b.label}）完成空中行动，落回地面 (${b.x}, z=0)。`, 'move');
+        }
+      }
+    }
+  }
   state.action.remainingActions = 0;
   if (state.phase === 'gameover' || state.phase === 'block_duel') {
     return { ok: true };
