@@ -11,28 +11,116 @@
     gamble: '博弈'
   };
 
-  // Crisp tactical SVG icons for all 16 heroes
+  // Rich multi-tone tactical SVG emblems for all 16 heroes (explicit dimensions so SVG never collapses)
   const ICONS = {
-    shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M12 7v10M8 11h8"/></svg>',
-    grenade: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="14" r="6"/><path d="M10 8V5h4v3M14 5l3-2M9 14h6M12 11v6"/></svg>',
-    katana: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20l4-4M7 13l4 4M9 15L20 4"/><path d="M17 4h3v3"/></svg>',
-    pistol: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8h15l3 2v3h-6l-2 7H9l2-7H3V8z"/><path d="M14 13v2"/></svg>',
-    medic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2M12 10v7M8.5 13.5h7"/></svg>',
-    jetpack: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l5 8-5 4-5-4 5-8z"/><path d="M7 14l-2 6 5-3M17 14l2 6-5-3"/></svg>',
-    minigun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="9" width="8" height="7" rx="1"/><path d="M11 10h10M11 12.5h10M11 15h10M6 16l-1 4"/></svg>',
-    fist: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 11V7a2 2 0 014 0v2M10 9V6a2 2 0 014 0v3M14 9V7a2 2 0 014 0v5a6 6 0 01-6 6H9a4 4 0 01-3-6.6V11z"/></svg>',
-    skull: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a7 7 0 00-7 7c0 2.5 1.2 4.5 3 5.5V19h8v-3.5c1.8-1 3-3 3-5.5a7 7 0 00-7-7z"/><circle cx="9.5" cy="10.5" r="1.2" fill="currentColor"/><circle cx="14.5" cy="10.5" r="1.2" fill="currentColor"/></svg>',
-    wrench: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a4 4 0 00-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 005.4-5.4l-2.2 2.2-2.5-2.5 1.7-2.7z"/></svg>',
-    bolt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L4 14h7l-1 8 10-12h-7l0-8z"/></svg>',
-    book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5a2 2 0 012-2h12v16H6a2 2 0 00-2 2V5z"/><path d="M8 7h6M8 11h6"/></svg>',
-    bow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4c8 2 12 6 12 8s-4 6-12 8"/><path d="M6 4v16M4 12h16M17 9l3 3-3 3"/></svg>',
-    bull: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5c0 4 3 6 8 6s8-2 8-6"/><path d="M7 11l2 9h6l2-9"/><circle cx="10" cy="14" r="1" fill="currentColor"/><circle cx="14" cy="14" r="1" fill="currentColor"/></svg>',
-    scorpion: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19c4 0 7-3 7-7s-3-7-7-7c-2 0-3 1.5-3 3"/><path d="M12 19v-7M8 13l-4-2M16 13l4-2M8 16l-4 1"/></svg>',
-    gemini: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="7" r="3"/><circle cx="16" cy="7" r="3"/><path d="M4 20v-4a4 4 0 014-4h0a4 4 0 014 4v4M12 20v-4a4 4 0 014-4h0a4 4 0 014 4v4"/></svg>'
+    shield:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<path d="M16 3L27 7v8c0 7-4.8 11.5-11 14C9.8 26.5 5 22 5 15V7l11-4z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
+      '<path d="M16 7l7 2.5V15c0 4.6-3 7.8-7 9.6-4-1.8-7-5-7-9.6V9.5L16 7z" fill="currentColor" fill-opacity="0.35"/>' +
+      '<path d="M16 10v11M11 15h10" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>' +
+      '</svg>',
+    grenade:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<rect x="13" y="4" width="6" height="4" rx="1" fill="currentColor" stroke="#fff" stroke-width="1.4"/>' +
+      '<path d="M19 6h4l2 3" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<circle cx="16" cy="18" r="9" fill="currentColor" fill-opacity="0.3" stroke="currentColor" stroke-width="2"/>' +
+      '<path d="M11 14h10M11 18h10M11 22h10M16 10v16" stroke="#fff" stroke-opacity="0.85" stroke-width="1.5"/>' +
+      '<circle cx="24" cy="9" r="2" fill="#facc15"/>' +
+      '</svg>',
+    katana:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<path d="M10 22L26 4l2 2-15 19-3-3z" fill="#e2e8f0" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>' +
+      '<path d="M8 19l5 5" stroke="#facc15" stroke-width="3" stroke-linecap="round"/>' +
+      '<path d="M5 27l5-5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/>' +
+      '<path d="M17 11l4-4" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>' +
+      '</svg>',
+    pistol:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<path d="M4 11h20l4 2.5V17H19l-2 10h-5l2-10H4v-6z" fill="currentColor" fill-opacity="0.3" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
+      '<path d="M8 14h14" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>' +
+      '<circle cx="26" cy="11" r="2.2" fill="#facc15"/>' +
+      '<path d="M18 17v3h3" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>' +
+      '</svg>',
+    medic:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<rect x="4" y="9" width="24" height="18" rx="3" fill="currentColor" fill-opacity="0.25" stroke="currentColor" stroke-width="2"/>' +
+      '<path d="M11 9V6.5A1.5 1.5 0 0112.5 5h7A1.5 1.5 0 0121 6.5V9" stroke="currentColor" stroke-width="2"/>' +
+      '<path d="M16 13v10M11 18h10" stroke="#fff" stroke-width="3" stroke-linecap="round"/>' +
+      '</svg>',
+    jetpack:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<path d="M16 4l6 10-6 5-6-5 6-10z" fill="currentColor" fill-opacity="0.35" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
+      '<path d="M10 14l-5 7 6-2M22 14l5 7-6-2" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>' +
+      '<path d="M13 21l3 7 3-7" fill="#f59e0b" stroke="#fde047" stroke-width="1.5" stroke-linejoin="round"/>' +
+      '</svg>',
+    minigun:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<rect x="3" y="11" width="10" height="9" rx="2" fill="currentColor" fill-opacity="0.35" stroke="currentColor" stroke-width="2"/>' +
+      '<path d="M13 12.5h15M13 15.5h15M13 18.5h15" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M22 11v9M26 11v9" stroke="currentColor" stroke-width="2"/>' +
+      '<path d="M7 20l-2 7h5l1-7" fill="currentColor" fill-opacity="0.4" stroke="currentColor" stroke-width="1.6"/>' +
+      '</svg>',
+    fist:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<path d="M7 15v-5a2.5 2.5 0 015 0v3M12 12V8.5a2.5 2.5 0 015 0V13M17 12V9.5a2.5 2.5 0 015 0V14M22 13a2.2 2.2 0 014.4 0v5c0 4.5-3.6 8-8 8H13c-3.5 0-6-2.8-6-6.5V15z" fill="currentColor" fill-opacity="0.3" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
+      '<path d="M11 20h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/>' +
+      '</svg>',
+    skull:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<path d="M16 4c-5.5 0-10 4-10 9.5 0 3.2 1.6 6 4 7.5V26h12v-5c2.4-1.5 4-4.3 4-7.5C26 8 21.5 4 16 4z" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
+      '<circle cx="12" cy="14" r="2.2" fill="#fff"/>' +
+      '<circle cx="20" cy="14" r="2.2" fill="#fff"/>' +
+      '<path d="M13 22v4M16 22v4M19 22v4" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>' +
+      '</svg>',
+    wrench:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<path d="M21 5a6 6 0 00-7.4 7.6L6 20.2l3.8 3.8 7.6-7.6A6 6 0 0025 9l-3.3 3.3-3-3L21 5z" fill="currentColor" fill-opacity="0.32" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
+      '<circle cx="9.5" cy="21" r="1.4" fill="#fff"/>' +
+      '<path d="M21 20h6M24 17v6" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/>' +
+      '</svg>',
+    bolt:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<path d="M18 3L6 17h9l-2 12 13-15h-9l1-11z" fill="currentColor" fill-opacity="0.35" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
+      '<path d="M16 9l-5 7h5l-1 6" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '</svg>',
+    book:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<path d="M5 7a3 3 0 013-3h18v21H8a3 3 0 00-3 3V7z" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
+      '<path d="M8 25h18" stroke="currentColor" stroke-width="2"/>' +
+      '<path d="M11 10h10M11 14.5h10M11 19h6" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>' +
+      '</svg>',
+    bow:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<path d="M9 5c10 2.5 14 7.5 14 11s-4 8.5-14 11" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>' +
+      '<path d="M9 5v22" stroke="#cbd5e1" stroke-width="1.5"/>' +
+      '<path d="M5 16h22M22 11l5 5-5 5" stroke="#facc15" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '</svg>',
+    bull:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<path d="M4 6c0 5 4 8 12 8s12-3 12-8" stroke="#facc15" stroke-width="2.8" stroke-linecap="round"/>' +
+      '<path d="M9 14l2.5 12h9L23 14" fill="currentColor" fill-opacity="0.32" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
+      '<circle cx="13" cy="18.5" r="1.5" fill="#fff"/>' +
+      '<circle cx="19" cy="18.5" r="1.5" fill="#fff"/>' +
+      '<path d="M13.5 23h5" stroke="#facc15" stroke-width="2" stroke-linecap="round"/>' +
+      '</svg>',
+    scorpion:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<path d="M16 26c6 0 10-4 10-10S22 6 16 6c-3 0-5 2-5 4.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>' +
+      '<path d="M11 10.5l-2 3 4-1" fill="#facc15" stroke="#facc15" stroke-width="1.4" stroke-linejoin="round"/>' +
+      '<ellipse cx="16" cy="21" rx="4.5" ry="5" fill="currentColor" fill-opacity="0.35" stroke="currentColor" stroke-width="2"/>' +
+      '<path d="M11.5 19l-5-2M20.5 19l5-2M12 23l-5 2M20 23l5 2" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>' +
+      '</svg>',
+    gemini:
+      '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+      '<circle cx="10.5" cy="10" r="3.5" fill="currentColor" fill-opacity="0.4" stroke="currentColor" stroke-width="2"/>' +
+      '<circle cx="21.5" cy="10" r="3.5" fill="#38bdf8" fill-opacity="0.4" stroke="#38bdf8" stroke-width="2"/>' +
+      '<path d="M5 26v-5a5.5 5.5 0 0111 0v5" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M16 26v-5a5.5 5.5 0 0111 0v5" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/>' +
+      '</svg>'
   };
 
   function getIconSvg(iconName, color) {
-    return `<span style="color:${color || '#fff'};display:inline-flex">${ICONS[iconName] || ICONS.bolt}</span>`;
+    return `<span class="hero-svg-wrap" style="color:${color || '#fff'}">${ICONS[iconName] || ICONS.bolt}</span>`;
   }
 
   // Lightweight Web Audio API Synthesizer for tactile battle SFX
