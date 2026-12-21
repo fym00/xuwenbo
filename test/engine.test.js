@@ -129,26 +129,64 @@ async function runTests() {
     assert.strictEqual(s.players[0].unit.bodies[0].hp, 3.5);
   }
 
-  console.log('5. Testing Sagittarius (开局-2, 距离增伤, 飞升) & Scorpio (开局(0,2) + 剧毒)...');
+  console.log('5. Testing Z0-Z1 bounds, universal vertical move, Sagittarius (飞升至Z1) & Scorpio (开局(0,1))...');
   {
     const s = setupDuel('sagittarius', 'scorpio');
     assert.strictEqual(s.players[0].unit.bodies[0].x, -2);
-    assert.strictEqual(s.players[1].unit.bodies[0].z, 2);
+    assert.strictEqual(s.players[0].unit.bodies[0].z, 0);
+    assert.strictEqual(s.players[1].unit.bodies[0].z, 1);
 
-    // Sagittarius step1 bow & shoots Scorpio at dx=2 -> 1+2 = 3 dmg
+    // Sagittarius step1 bow & shoots Scorpio at dx=2, dz=1 (still at Z0 before ascend -> 1+2 = 3 dmg)
     winRps(s, 'p1');
     executeAction(s, 'p1', { type: 'step1' });
     winRps(s, 'p1');
     executeAction(s, 'p1', { type: 'attack', bodyIndex: 0, targetType: 'body', targetBodyIndex: 0 });
     assert.strictEqual(s.players[1].unit.bodies[0].hp, 1);
 
-    // Scorpio moves to X=-1 -> triggers Sagittarius 飞升 (z=2)!
+    // Scorpio step1 & attempts illegal move to Z=2 -> must be rejected!
     winRps(s, 'p2');
     executeAction(s, 'p2', { type: 'step1' });
     winRps(s, 'p2');
-    executeAction(s, 'p2', { type: 'move', bodyIndex: 0, x: -1, z: 2 });
+    const badMove = executeAction(s, 'p2', { type: 'move', bodyIndex: 0, x: 0, z: 2 });
+    assert.ok(badMove.error, 'Z=2 should be rejected');
+
+    // Scorpio moves horizontally to X=-1 at Z=1 -> triggers Sagittarius 飞升 (z=1, NOT z=2)!
+    assert.ok(executeAction(s, 'p2', { type: 'move', bodyIndex: 0, x: -1, z: 1 }).ok);
     assert.strictEqual(s.players[0].unit.ascended, true);
-    assert.strictEqual(s.players[0].unit.bodies[0].z, 2);
+    assert.strictEqual(s.players[0].unit.bodies[0].z, 1);
+
+    // Verify Scorpio can vertically descend to Z=0 and Sagittarius bow adds height (dx=1 + dz=1 -> 1+2 = 3 dmg)
+    winRps(s, 'p2');
+    assert.ok(executeAction(s, 'p2', { type: 'move_vertical', bodyIndex: 0 }).ok);
+    assert.strictEqual(s.players[1].unit.bodies[0].z, 0);
+  }
+
+  console.log('5b. Testing universal vertical move for ground melee heroes (dodge Z0 melee & pursue to Z1)...');
+  {
+    const s = setupDuel('katana', 'combo');
+    // P2 (Combo) wins RPS -> has dedicated move_vertical option immediately
+    winRps(s, 'p2');
+    const p2Acts = getAvailableActions(s, 'p2');
+    assert.ok(p2Acts.some(a => a.type === 'move_vertical' && a.enabled), 'Ground hero must have vertical move option');
+    assert.ok(executeAction(s, 'p2', { type: 'move_vertical', bodyIndex: 0 }).ok);
+    assert.strictEqual(s.players[1].unit.bodies[0].z, 1);
+
+    // P1 (Katana) does step1 blade at Z=0 -> cannot melee Combo at Z=1
+    winRps(s, 'p1');
+    executeAction(s, 'p1', { type: 'step1' });
+    winRps(s, 'p1');
+    const p1ActsAtZ0 = getAvailableActions(s, 'p1');
+    const atkAtZ0 = p1ActsAtZ0.find(a => a.type === 'attack');
+    assert.strictEqual(atkAtZ0.enabled, false, 'Ground melee at Z0 should not hit airborne Z1 target');
+
+    // P1 uses move_vertical to climb to Z=1 -> next turn melee connects!
+    assert.ok(executeAction(s, 'p1', { type: 'move_vertical', bodyIndex: 0 }).ok);
+    assert.strictEqual(s.players[0].unit.bodies[0].z, 1);
+    winRps(s, 'p1');
+    const atkAtZ1 = getAvailableActions(s, 'p1').find(a => a.type === 'attack');
+    assert.strictEqual(atkAtZ1.enabled, true, 'Melee at Z1 should hit target at Z1');
+    assert.ok(executeAction(s, 'p1', { type: 'attack', bodyIndex: 0, targetType: 'body', targetBodyIndex: 0 }).ok);
+    assert.strictEqual(s.players[1].unit.bodies[0].hp, 8);
   }
 
   console.log('6. Testing Gemini (双子双体分控 & 聚合)...');

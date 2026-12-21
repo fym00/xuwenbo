@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   const BOARD_MIN_X = -6;
   const BOARD_MAX_X = 6;
-  const BOARD_MAX_Z = 2;
+  const BOARD_MAX_Z = 1;
 
   const HEROES = [
     {
@@ -411,7 +411,7 @@
       startOffset: -2,
       startZ: 0,
       baseSpeed: 1,
-      maxZ: 2,
+      maxZ: 1,
       step1Skill: 'pickup_bow',
       step1Label: '拾弓',
       role: '星座 · 超远程',
@@ -432,13 +432,13 @@
           id: 'divine_shot',
           name: '神射',
           type: 'damage',
-          desc: '伤害技，全图远程射击，伤害为 1 + 与目标相隔距离（飞升后计算高度+距离）。'
+          desc: '伤害技，全图远程射击，伤害为 1 + 与目标相隔距离（位于Z1或飞升后计算高度+距离）。'
         },
         {
           id: 'ascend',
           name: '飞升',
           type: 'passive',
-          desc: '被动，当有敌人与你水平距离≤1时，自动飞升至高空(z=2)，神射伤害计算高度+距离。'
+          desc: '被动，当有敌人与你水平距离≤1且你在地面时，自动飞升至空中(z=1)，神射伤害计算高度+距离。'
         }
       ]
     },
@@ -487,9 +487,9 @@
       color: '#c026d3',
       icon: 'scorpion',
       startOffset: 0,
-      startZ: 2,
+      startZ: 1,
       baseSpeed: 1,
-      maxZ: 2,
+      maxZ: 1,
       step1Skill: 'scorpion_tail',
       step1Label: '蝎尾',
       role: '星座 · 制空毒伤',
@@ -498,13 +498,13 @@
           id: 'sky_flight',
           name: '飞天',
           type: 'passive',
-          desc: '被动，开局直接飞在高空 (0, 2)。'
+          desc: '被动，开局直接飞在空中 (0, 1)。'
         },
         {
           id: 'scorpion_tail',
           name: '蝎尾',
           type: 'locked',
-          desc: '锁定技，第一步亮出蝎尾，可从高空向下蛰刺（水平距离≤1），伤害1血。'
+          desc: '锁定技，第一步亮出蝎尾，可从空中向下蛰刺（水平距离≤1，无视1格高度差），伤害1血。'
         },
         {
           id: 'venom',

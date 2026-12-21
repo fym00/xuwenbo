@@ -119,7 +119,7 @@ function createUnitForHero(heroId, playerIndex) {
   // P1 faces right (+1), negative side is own backline; P2 faces left (-1), positive side is own backline
   const facing = playerIndex === 0 ? 1 : -1;
   const startX = hero.startOffset ? hero.startOffset * facing : 0;
-  const startZ = hero.startZ || 0;
+  const startZ = clamp(hero.startZ || 0, 0, BOARD_MAX_Z);
 
   // Initial weapon before step1
   let weapon = 'none';
@@ -163,8 +163,8 @@ function createUnitForHero(heroId, playerIndex) {
     timeBombTargetId: null, // placed on opponent playerId
     goldenShieldsLeft: heroId === 'taurus' ? 6 : 0,
     goldenShieldActive: false,
-    canFly: heroId === 'scorpio',
-    maxZ: hero.maxZ || 0,
+    canFly: true,
+    maxZ: BOARD_MAX_Z,
     ascended: false, // 射手座飞升
     poisonedBy: null, // playerId of scorpio/learner who poisoned this unit
     grievousWoundTurns: 0,
@@ -242,15 +242,16 @@ function checkSagittariusAscend(state) {
     if (!isPlayerAlive(p)) continue;
     if (p.unit.heroId !== 'sagittarius' || p.unit.ascended) continue;
     const myBody = p.unit.bodies[0];
+    if (myBody.z >= BOARD_MAX_Z) continue;
     const opp = getOpponent(state, p.id);
     if (!opp || !isPlayerAlive(opp)) continue;
     const closeEnemy = opp.unit.bodies.some(eb => eb.alive && Math.abs(eb.x - myBody.x) <= 1);
     if (closeEnemy) {
       p.unit.ascended = true;
       p.unit.canFly = true;
-      p.unit.maxZ = 2;
-      myBody.z = 2;
-      addLog(state, `${p.name}【射手座】触发〔飞升〕！瞬间升空至 (${myBody.x}, z=2)！`, 'skill');
+      p.unit.maxZ = BOARD_MAX_Z;
+      myBody.z = BOARD_MAX_Z;
+      addLog(state, `${p.name}【射手座】触发〔飞升〕！瞬间升空至 (${myBody.x}, z=${BOARD_MAX_Z})！`, 'skill');
       setLastEvent(state, 'ascend', { playerId: p.id });
     }
   }
@@ -290,7 +291,7 @@ function computeAttackDamage(attackerPlayer, attackerBody, targetBody, weaponOve
     case 'bow': {
       const dx = Math.abs(attackerBody.x - targetBody.x);
       const dz = Math.abs(attackerBody.z - targetBody.z);
-      dmg = 1 + (unit.ascended ? dx + dz : dx);
+      dmg = 1 + (unit.ascended || attackerBody.z > 0 ? dx + dz : dx);
       break;
     }
     default:
@@ -305,7 +306,8 @@ function computeAttackDamage(attackerPlayer, attackerBody, targetBody, weaponOve
   // Learned divine_shot bonus for Scholar
   if (unit.heroId === 'scholar' && unit.learnedSkills.includes('divine_shot') && weapon === 'gun') {
     const dx = Math.abs(attackerBody.x - targetBody.x);
-    dmg += dx;
+    const dz = Math.abs(attackerBody.z - targetBody.z);
+    dmg += attackerBody.z > 0 ? dx + dz : dx;
   }
 
   // Combo streak passive (连击兵 or learned)
@@ -341,13 +343,16 @@ function canHitTarget(attackerUnit, attackerBody, targetBody) {
     return dx <= 5; // Ranged 5 tiles, ignores Z
   }
   if (weapon === 'wrench') {
-    return dx <= 3 && dz <= 2; // Engineer sidearm/wrench hits up to 3 tiles
+    return dx <= 3 && dz <= 1; // Engineer sidearm/wrench hits up to 3 tiles across Z0-Z1
   }
   if (weapon === 'scorpion_tail') {
-    return dx <= 1 && dz <= 2; // Tail sting from sky (z=2 down to z=0)
+    return dx <= 1 && dz <= 1; // Tail sting from Z1 down to Z0 (or same height)
   }
-  // Melee (blade, katana, fist, medkit, elbow, shield, twin_strike)
-  return dx <= 1 && dz <= 1;
+  if (weapon === 'elbow') {
+    return dx + dz <= 1; // Airstrike elbow distance 1 (hits directly below or horizontally adjacent)
+  }
+  // Standard melee (blade, katana, fist, medkit, shield, twin_strike) requires same height Z
+  return dx <= 1 && dz === 0;
 }
 
 function applyDamage(state, attackerId, defenderId, bodyIndex, rawDamage, options = {}) {
@@ -797,7 +802,7 @@ function getAvailableActions(state, playerId) {
   const oppBodies = opp && isPlayerAlive(opp) ? getAliveBodies(opp.unit) : [];
   const speed = getUnitSpeed(unit);
 
-  // 1. Movement options per alive body
+  // 1. Movement options per alive body (Horizontal X + dedicated Vertical Z0 <-> Z1)
   for (const { body, index: bodyIndex } of aliveBodies) {
     const prefix = aliveBodies.length > 1 ? `[${body.label}] ` : '';
     const moveTargets = [];
@@ -808,22 +813,26 @@ function getAvailableActions(state, playerId) {
         moveTargets.push({ x: nx, z: body.z, label: `${dx < 0 ? '←' : '→'} 移至 X=${nx}` });
       }
     }
-    if (unit.canFly && unit.maxZ > 0) {
-      if (body.z < unit.maxZ) {
-        moveTargets.push({ x: body.x, z: body.z + 1, label: `↑ 升空至 Z=${body.z + 1}` });
-      }
-      if (body.z > 0) {
-        moveTargets.push({ x: body.x, z: body.z - 1, label: `↓ 下降至 Z=${body.z - 1}` });
-      }
-    }
     actions.push({
       type: 'move',
       bodyIndex,
-      label: `${prefix}移动 (速度${speed})`,
-      desc: `移动最多${speed}格${unit.canFly ? '或调整高度' : ''}`,
+      label: `${prefix}水平移动 (速度${speed})`,
+      desc: `沿 X 轴左右移动最多 ${speed} 格`,
       category: 'move',
       enabled: moveTargets.length > 0,
       targets: moveTargets
+    });
+
+    const nextZ = body.z === 0 ? 1 : 0;
+    const zArrow = nextZ === 1 ? '↑ 升至 Z1' : '↓ 降至 Z0';
+    actions.push({
+      type: 'move_vertical',
+      bodyIndex,
+      label: `${prefix}垂直移动 (${zArrow})`,
+      desc: nextZ === 1 ? '沿 Z 轴升空至 Z1，可规避地面近战' : '沿 Z 轴降落至地面 Z0',
+      category: 'move',
+      enabled: true,
+      target: { x: body.x, z: nextZ }
     });
   }
 
@@ -879,7 +888,7 @@ function getAvailableActions(state, playerId) {
           ? '需先执行【预热】才能射击'
           : validTargets.length > 0
           ? `预计伤害 ${baseDmg}${isWeaponRanged(unit.weapon) ? ' · 远程' : ' · 近战'}`
-          : '目标超出射程或高度差过大，请先移动',
+          : '目标不在射程内或与你高度不同，请先移动',
         category: 'attack',
         enabled: !needsHeat && validTargets.length > 0,
         targets: validTargets
@@ -903,7 +912,7 @@ function getAvailableActions(state, playerId) {
     actions.push({
       type: 'throw_grenade',
       label: '投掷手榴弹',
-      desc: '投掷0~2格，半径1格内敌方2伤、自己1伤（命中z≤1）',
+      desc: '投掷0~2格，半径1格（含落点正上方Z1）敌方2伤、自己1伤',
       category: 'attack',
       enabled: true,
       targets: throwTargets
@@ -1151,15 +1160,15 @@ function executeAction(state, playerId, payload) {
     return { error: '必须先执行首步锁定技' };
   }
 
-  // Move action
-  if (payload.type === 'move') {
+  // Move action (horizontal X or vertical Z0 <-> Z1)
+  if (payload.type === 'move' || payload.type === 'move_vertical') {
     const bodyIndex = payload.bodyIndex || 0;
     const body = unit.bodies[bodyIndex];
     if (!body || !body.alive) return { error: '无效的身体' };
     const speed = getUnitSpeed(unit);
-    const nx = Number(payload.x);
-    const nz = Number(payload.z);
-    if (nx < BOARD_MIN_X || nx > BOARD_MAX_X || nz < 0 || nz > (unit.canFly ? unit.maxZ : 0)) {
+    const nx = payload.type === 'move_vertical' ? body.x : Number(payload.x);
+    const nz = payload.type === 'move_vertical' ? (body.z === 0 ? 1 : 0) : Number(payload.z);
+    if (nx < BOARD_MIN_X || nx > BOARD_MAX_X || nz < 0 || nz > BOARD_MAX_Z) {
       return { error: '移动坐标越界' };
     }
     const dx = Math.abs(nx - body.x);
@@ -1167,9 +1176,16 @@ function executeAction(state, playerId, payload) {
     if ((dx === 0 && dz === 0) || (dx > 0 && dz > 0) || dx > speed || dz > 1) {
       return { error: '非法移动步数' };
     }
+    const isVertical = dz > 0;
     body.x = nx;
     body.z = nz;
-    addLog(state, `🏃 ${player.name}（${body.label}）移动至 (${nx}, z=${nz})。`, 'move');
+    addLog(
+      state,
+      isVertical
+        ? `🪜 ${player.name}（${body.label}）垂直移动至 (${nx}, z=${nz})。`
+        : `🏃 ${player.name}（${body.label}）水平移动至 (${nx}, z=${nz})。`,
+      'move'
+    );
     setLastEvent(state, 'move', { playerId, bodyIndex, x: nx, z: nz });
     checkSagittariusAscend(state);
     return concludeAction(state);
@@ -1216,17 +1232,17 @@ function executeAction(state, playerId, payload) {
     if (Math.abs(tx - body.x) > 2 || tx < BOARD_MIN_X || tx > BOARD_MAX_X) {
       return { error: '手榴弹投掷距离必须为0~2格' };
     }
-    addLog(state, `💥 ${player.name} 向 X=${tx} 投掷了〔手榴弹〕！（爆炸范围 ${tx - 1}~${tx + 1}）`, 'attack');
+    addLog(state, `💥 ${player.name} 向 X=${tx} 投掷了〔手榴弹〕！（爆炸范围半径1格）`, 'attack');
     setLastEvent(state, 'grenade', { attackerId: playerId, tx });
 
-    // Damage enemies in radius 1 (z <= 1)
+    // Damage enemies in Manhattan blast radius 1 from ground point (tx, 0)
     for (const { body: ob, index: obIdx } of getAliveBodies(opp.unit)) {
-      if (Math.abs(ob.x - tx) <= 1 && ob.z <= 1) {
+      if (Math.abs(ob.x - tx) + ob.z <= 1) {
         applyDamage(state, playerId, opp.id, obIdx, 2, { source: '手榴弹', canTriggerOnHit: true });
       }
     }
-    // Damage self if in radius 1 (z <= 1) and game not paused in block duel/gameover
-    if (state.phase === 'action' && Math.abs(body.x - tx) <= 1 && body.z <= 1) {
+    // Damage self if in Manhattan blast radius 1 from (tx, 0)
+    if (state.phase === 'action' && Math.abs(body.x - tx) + body.z <= 1) {
       applyDamage(state, playerId, playerId, 0, 1, { source: '手榴弹溅射' });
     }
     return concludeAction(state);

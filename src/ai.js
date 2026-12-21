@@ -149,17 +149,22 @@ function aiChooseAction(state, aiId) {
   // 10. Grenade throw if can hit opponent without hitting self (or even if hitting opponent)
   const grenade = actions.find(a => a.type === 'throw_grenade');
   if (grenade && oppBody) {
-    const goodThrows = grenade.targets.filter(t => Math.abs(t.x - oppBody.x) <= 1);
+    const goodThrows = grenade.targets.filter(t => Math.abs(t.x - oppBody.x) + oppBody.z <= 1);
     if (goodThrows.length > 0) {
-      const safeThrows = goodThrows.filter(t => Math.abs(t.x - myBody.x) > 1);
+      const safeThrows = goodThrows.filter(t => Math.abs(t.x - myBody.x) + myBody.z > 1);
       const best = safeThrows[0] || goodThrows[0];
       executeAction(state, aiId, { type: 'throw_grenade', x: best.x });
       return true;
     }
   }
 
-  // 11. Sagittarius kiting if close
+  // 11. Sagittarius kiting if close (horizontal retreat or vertical lift to Z1)
   if (unit.heroId === 'sagittarius' && oppBody && Math.abs(myBody.x - oppBody.x) <= 2 && Math.random() < 0.45) {
+    const vertAct = actions.find(a => a.type === 'move_vertical');
+    if (myBody.z === 0 && vertAct) {
+      executeAction(state, aiId, { type: 'move_vertical', bodyIndex: vertAct.bodyIndex });
+      return true;
+    }
     const moveAct = actions.find(a => a.type === 'move');
     if (moveAct) {
       const furthest = moveAct.targets.reduce((best, t) =>
@@ -190,7 +195,14 @@ function aiChooseAction(state, aiId) {
     return true;
   }
 
-  // 13. Move toward opponent
+  // 13. Match enemy Z-height via vertical movement if horizontally close
+  const vertAct = actions.find(a => a.type === 'move_vertical');
+  if (vertAct && oppBody && myBody.z !== oppBody.z && Math.abs(myBody.x - oppBody.x) <= 1) {
+    executeAction(state, aiId, { type: 'move_vertical', bodyIndex: vertAct.bodyIndex });
+    return true;
+  }
+
+  // 14. Move toward opponent horizontally
   const moveAct = actions.find(a => a.type === 'move');
   if (moveAct && oppBody) {
     const closest = moveAct.targets.reduce((best, t) => {

@@ -824,8 +824,8 @@ html, body {
   border-bottom: 2px solid #334155;
 }
 
-.bf-row[data-z="2"] .bf-cell {
-  background: rgba(12, 22, 46, 0.5);
+.bf-row[data-z="1"] .bf-cell {
+  background: rgba(12, 22, 46, 0.52);
   border-style: dashed;
 }
 
