@@ -6,21 +6,46 @@ const {
   startDraft,
   selectHero,
   submitRps,
+  submitDiceRoll,
   executeAction,
   executeInstantAction,
-  getAvailableActions
+  getAvailableActions,
+  isPlayerAlive
 } = require('../src/engine');
 const { server } = require('../server');
 
 function setupDuel(hero1, hero2) {
-  const state = createInitialGameState({ includeZodiac: true, mode: 'pvp' });
-  state.players.push({ id: 'p1', name: 'P1', isAI: false, draftOptions: [hero1], heroId: null, unit: null });
-  state.players.push({ id: 'p2', name: 'P2', isAI: false, draftOptions: [hero2], heroId: null, unit: null });
+  const state = createInitialGameState({ includeZodiac: true, mode: 'pvp', format: '1v1' });
+  state.players.push({ id: 'p1', name: 'P1', team: 'blue', slot: 'B1', isAI: false, draftOptions: [hero1], heroId: null, unit: null });
+  state.players.push({ id: 'p2', name: 'P2', team: 'red', slot: 'R1', isAI: false, draftOptions: [hero2], heroId: null, unit: null });
   state.phase = 'draft';
   assert.ok(selectHero(state, 'p1', hero1).ok);
   assert.ok(selectHero(state, 'p2', hero2).ok);
   assert.strictEqual(state.phase, 'rps');
   return state;
+}
+
+function setup2v2(b1, b2, r1, r2) {
+  const state = createInitialGameState({ includeZodiac: true, mode: 'pvp', format: '2v2' });
+  state.players.push({ id: 'p1', name: 'B1', team: 'blue', slot: 'B1', isAI: false, draftOptions: [b1], heroId: null, unit: null });
+  state.players.push({ id: 'p2', name: 'B2', team: 'blue', slot: 'B2', isAI: false, draftOptions: [b2], heroId: null, unit: null });
+  state.players.push({ id: 'p3', name: 'R1', team: 'red', slot: 'R1', isAI: false, draftOptions: [r1], heroId: null, unit: null });
+  state.players.push({ id: 'p4', name: 'R2', team: 'red', slot: 'R2', isAI: false, draftOptions: [r2], heroId: null, unit: null });
+  state.phase = 'draft';
+  assert.ok(selectHero(state, 'p1', b1).ok);
+  assert.ok(selectHero(state, 'p2', b2).ok);
+  assert.ok(selectHero(state, 'p3', r1).ok);
+  assert.ok(selectHero(state, 'p4', r2).ok);
+  assert.strictEqual(state.phase, 'dice');
+  return state;
+}
+
+function winDice(state, winnerTeam) {
+  for (const p of state.players) {
+    if (!isPlayerAlive(p)) continue;
+    const roll = p.team === winnerTeam ? 6 : 1;
+    submitDiceRoll(state, p.id, roll);
+  }
 }
 
 function winRps(state, winnerId) {
@@ -346,6 +371,218 @@ async function runTests() {
       });
 
       setTimeout(() => finish(new Error('WebSocket test timed out')), 5000);
+    });
+  });
+
+  console.log('10. Testing 2v2 Dice Tie/Win, Action Queue (B1->B2), Ally Heal/Shield/Golden Shield...');
+  {
+    const s = setup2v2('medic', 'taurus', 'katana', 'engineer');
+    // Test tie: blue 3+3=6 vs red 2+4=6 -> stays in dice phase!
+    submitDiceRoll(s, 'p1', 3);
+    submitDiceRoll(s, 'p2', 3);
+    submitDiceRoll(s, 'p3', 2);
+    submitDiceRoll(s, 'p4', 4);
+    assert.strictEqual(s.phase, 'dice');
+    assert.strictEqual(s.dice.lastReveal.isTie, true);
+
+    // Red wins dice -> Engineer turret fires 1 dmg to Taurus (halved by 金甲 -> 5.5 HP), then R1 acts, then R2 acts!
+    winDice(s, 'red');
+    assert.strictEqual(s.phase, 'action');
+    assert.strictEqual(s.action.activePlayerId, 'p3');
+    executeAction(s, 'p3', { type: 'step1' }); // R1 katana pickup_blade
+    assert.strictEqual(s.phase, 'action');
+    assert.strictEqual(s.action.activePlayerId, 'p4');
+    // R2 Engineer builds shield for teammate R1!
+    assert.ok(executeAction(s, 'p4', { type: 'skill', skillId: 'build_shield', targetPlayerId: 'p3' }).ok);
+    assert.strictEqual(s.players[2].unit.blockShields, 1);
+    assert.strictEqual(s.phase, 'dice');
+
+    // Taurus (p2) activates Golden Shield on teammate Medic (p1)!
+    assert.ok(executeInstantAction(s, 'p2', 'activate_golden_shield', 'p1').ok);
+    assert.strictEqual(s.players[0].unit.goldenShieldActive, true);
+    assert.strictEqual(s.players[1].unit.goldenShieldsLeft, 5);
+
+    // Blue wins dice -> Medic step1 then Taurus punches R1 (blocked by Engineer shield!)
+    winDice(s, 'blue');
+    // R2 turret hits Taurus again (5.5 -> 5.0)
+    assert.strictEqual(s.action.activePlayerId, 'p1');
+    executeAction(s, 'p1', { type: 'step1' });
+    assert.strictEqual(s.action.activePlayerId, 'p2');
+    executeAction(s, 'p2', { type: 'attack', bodyIndex: 0, targetType: 'body', targetPlayerId: 'p3', targetBodyIndex: 0 });
+    assert.strictEqual(s.players[2].unit.blockShields, 0);
+
+    // Blue wins dice again -> Medic heals injured teammate Taurus (p2)!
+    winDice(s, 'blue');
+    const hpBefore = s.players[1].unit.bodies[0].hp;
+    assert.ok(executeAction(s, 'p1', { type: 'skill', skillId: 'take_medicine', targetPlayerId: 'p2' }).ok);
+    assert.ok(s.players[1].unit.bodies[0].hp > hpBefore, 'Medic should heal teammate Taurus');
+  }
+
+  console.log('11. Testing 2v2 Shield Soldier protecting dying teammate via 〔格挡〕 RPS duel...');
+  {
+    const s = setup2v2('shield', 'scorpio', 'katana', 'combo');
+    // Scorpio has 4 HP, starts at Z1; Katana climbs/jumps or let's drop Scorpio to Z0 and katana hits for 4!
+    winDice(s, 'blue');
+    executeAction(s, 'p1', { type: 'step1' });
+    executeAction(s, 'p2', { type: 'step1' });
+    winDice(s, 'blue');
+    executeAction(s, 'p1', { type: 'move', bodyIndex: 0, x: -1, z: 0 });
+    executeAction(s, 'p2', { type: 'move_vertical', bodyIndex: 0 }); // Scorpio descends to Z0
+
+    // Red prepares Katana (4 dmg)
+    winDice(s, 'red');
+    executeAction(s, 'p3', { type: 'step1' });
+    executeAction(s, 'p4', { type: 'move', bodyIndex: 0, x: 1, z: 0 });
+    winDice(s, 'red');
+    executeAction(s, 'p3', { type: 'skill', skillId: 'draw_katana' });
+    executeAction(s, 'p4', { type: 'move', bodyIndex: 0, x: 0, z: 0 });
+
+    // R1 Katana deals 4 dmg to B2 Scorpio (4 -> 0) -> triggers Shield Soldier (p1) block_duel protecting p2!
+    winDice(s, 'red');
+    executeAction(s, 'p3', { type: 'attack', bodyIndex: 0, targetType: 'body', targetPlayerId: 'p2', targetBodyIndex: 0 });
+    assert.strictEqual(s.phase, 'block_duel');
+    assert.strictEqual(s.blockDuel.defenderId, 'p2');
+    assert.strictEqual(s.blockDuel.gamblerId, 'p1');
+    assert.strictEqual(s.blockDuel.attackerId, 'p3');
+
+    // Shield Soldier (p1) wins RPS against Katana (p3) -> Scorpio (p2) survives with 1 HP!
+    submitRps(s, 'p1', 'rock');
+    submitRps(s, 'p3', 'scissors');
+    assert.strictEqual(s.players[1].unit.bodies[0].hp, 1);
+    assert.strictEqual(s.players[1].unit.bodies[0].alive, true);
+    // Queue resumes to R2 (p4)!
+    assert.strictEqual(s.phase, 'action');
+    assert.strictEqual(s.action.activePlayerId, 'p4');
+  }
+
+  console.log('12. Testing 2v2 Grenade/C4 friendly fire, Scorpio deathrattle (+2 venom), and Pistol 7-charge wipe...');
+  {
+    const s = setup2v2('grenadier', 'scorpio', 'pistol', 'combo');
+    // Blue wins -> Grenadier step1 & Scorpio step1
+    winDice(s, 'blue');
+    executeAction(s, 'p1', { type: 'step1' });
+    executeAction(s, 'p2', { type: 'step1' });
+
+    // Blue wins -> Grenadier throws grenade at X=0 (hits R1/R2 for 2 dmg AND friendly Scorpio at (0,1) for 1 dmg!)
+    winDice(s, 'blue');
+    executeAction(s, 'p1', { type: 'throw_grenade', x: 0 });
+    assert.strictEqual(s.players[2].unit.bodies[0].hp, 8, 'Enemy Pistol takes 2 grenade dmg');
+    assert.strictEqual(s.players[3].unit.bodies[0].hp, 8, 'Enemy Combo takes 2 grenade dmg');
+    assert.strictEqual(s.players[1].unit.bodies[0].hp, 3, 'Teammate Scorpio at (0,1) takes 1 friendly-fire dmg');
+    // Scorpio stings R2 (Combo) -> poisons R2!
+    executeAction(s, 'p2', { type: 'attack', bodyIndex: 0, targetType: 'body', targetPlayerId: 'p4', targetBodyIndex: 0 });
+    assert.strictEqual(s.players[3].unit.poisonedBy, 'p2');
+    // End of round: R2 took 1 sting + 1 venom = 6 HP
+    assert.strictEqual(s.players[3].unit.bodies[0].hp, 6);
+
+    // Kill Scorpio while Grenadier lives -> Scorpio deathrattle boosts venom to 2 dmg/round!
+    winDice(s, 'red');
+    executeAction(s, 'p3', { type: 'step1' }); // pistol pickup_gun
+    executeAction(s, 'p4', { type: 'move', bodyIndex: 0, x: 1, z: 0 });
+    winDice(s, 'red');
+    executeAction(s, 'p3', { type: 'attack', bodyIndex: 0, targetType: 'body', targetPlayerId: 'p2', targetBodyIndex: 0 }); // 3->1
+    executeAction(s, 'p4', { type: 'move', bodyIndex: 0, x: 2, z: 0 });
+    const r2HpBeforeScorpioDeath = s.players[3].unit.bodies[0].hp;
+    winDice(s, 'red');
+    executeAction(s, 'p3', { type: 'attack', bodyIndex: 0, targetType: 'body', targetPlayerId: 'p2', targetBodyIndex: 0 }); // 1->0 Scorpio dies!
+    assert.strictEqual(isPlayerAlive(s.players[1]), false);
+    executeAction(s, 'p4', { type: 'move', bodyIndex: 0, x: 3, z: 0 });
+    // Round ends -> dead Scorpio's venom deals 2 dmg to R2!
+    assert.strictEqual(s.players[3].unit.bodies[0].hp, r2HpBeforeScorpioDeath - 2, 'Dead Scorpio venom must deal 2 dmg');
+
+    // Pistol 7-charge wipes everyone else (including teammate!) -> Red team wins!
+    s.players[2].unit.ammo = 7;
+    winDice(s, 'red');
+    executeAction(s, 'p3', { type: 'skill', skillId: 'pistol_fire' });
+    assert.strictEqual(s.phase, 'gameover');
+    assert.strictEqual(s.winnerTeam, 'red');
+    assert.strictEqual(isPlayerAlive(s.players[3]), false, 'Pistol 7-charge erases everyone except self');
+    assert.strictEqual(isPlayerAlive(s.players[2]), true);
+  }
+
+  console.log('13. Testing live WebSocket 4-player 2v2 room creation, team switch, draft & dice clash...');
+  await new Promise((resolve, reject) => {
+    const testServer = server.listen(0, '127.0.0.1', () => {
+      const port = testServer.address().port;
+      const sockets = [];
+      let code = null;
+      let started = false;
+      let done = false;
+      const picked = new Set();
+      const rolled = new Set();
+
+      const finish = err => {
+        if (done) return;
+        done = true;
+        sockets.forEach(s => { try { s.close(); } catch (e) {} });
+        testServer.close(() => (err ? reject(err) : resolve()));
+      };
+
+      const spawnJoiner = (idx) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+        sockets.push(ws);
+        ws.on('open', () => {
+          ws.send(JSON.stringify({ type: 'join_room', roomCode: code, name: `玩家${idx}` }));
+        });
+        ws.on('message', raw => {
+          const m = JSON.parse(raw.toString());
+          if (m.type === 'state') {
+            if (m.state.phase === 'draft' && !picked.has(m.playerId)) {
+              const me = m.state.players.find(p => p.id === m.playerId);
+              if (me && me.draftOptions.length === 3) {
+                picked.add(m.playerId);
+                ws.send(JSON.stringify({ type: 'select_hero', heroId: me.draftOptions[0] }));
+              }
+            } else if (m.state.phase === 'dice' && !rolled.has(m.playerId) && !m.state.dice.myRoll) {
+              rolled.add(m.playerId);
+              ws.send(JSON.stringify({ type: 'roll_dice' }));
+            } else if (m.state.phase === 'dice' && m.state.dice.lastReveal?.isTie && !m.state.dice.myRoll) {
+              ws.send(JSON.stringify({ type: 'roll_dice' }));
+            } else if (m.state.phase === 'action') {
+              try {
+                assert.strictEqual(m.state.format, '2v2');
+                assert.strictEqual(m.state.action.queue.length, 2);
+                finish();
+              } catch (e) {
+                finish(e);
+              }
+            }
+          }
+        });
+      };
+
+      const ws1 = new WebSocket(`ws://127.0.0.1:${port}`);
+      sockets.push(ws1);
+      ws1.on('open', () => {
+        ws1.send(JSON.stringify({ type: 'create_room', name: '房主', format: '2v2', includeZodiac: true, mode: 'pvp' }));
+      });
+      ws1.on('message', raw => {
+        const m = JSON.parse(raw.toString());
+        if (m.type === 'joined' && !code) {
+          code = m.roomCode;
+          spawnJoiner(2);
+          spawnJoiner(3);
+          spawnJoiner(4);
+        } else if (m.type === 'state') {
+          if (m.state.phase === 'lobby' && m.state.players.length === 4 && !started) {
+            started = true;
+            ws1.send(JSON.stringify({ type: 'start_game' }));
+          } else if (m.state.phase === 'draft' && !picked.has(m.playerId)) {
+            const me = m.state.players.find(p => p.id === m.playerId);
+            if (me && me.draftOptions.length === 3) {
+              picked.add(m.playerId);
+              ws1.send(JSON.stringify({ type: 'select_hero', heroId: me.draftOptions[0] }));
+            }
+          } else if (m.state.phase === 'dice' && !rolled.has(m.playerId) && !m.state.dice.myRoll) {
+            rolled.add(m.playerId);
+            ws1.send(JSON.stringify({ type: 'roll_dice' }));
+          } else if (m.state.phase === 'dice' && m.state.dice.lastReveal?.isTie && !m.state.dice.myRoll) {
+            ws1.send(JSON.stringify({ type: 'roll_dice' }));
+          }
+        }
+      });
+
+      setTimeout(() => finish(new Error('2v2 WebSocket test timed out')), 6000);
     });
   });
 

@@ -10,6 +10,7 @@ const {
 
 const RPS_CHOICES = ['rock', 'scissors', 'paper'];
 const RPS_LABELS = { rock: '石头', scissors: '剪刀', paper: '布' };
+const TEAM_LABELS = { blue: '蓝队', red: '红队' };
 
 function clamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
@@ -44,28 +45,59 @@ function shuffle(arr) {
 
 function createInitialGameState(options = {}) {
   const includeZodiac = options.includeZodiac !== false;
-  const mode = options.mode || 'pvp';
+  const mode = options.mode || 'pvp'; // pvp | ai
+  const format = options.format === '2v2' ? '2v2' : '1v1';
   return {
-    phase: 'lobby', // lobby | draft | rps | action | block_duel | gameover
+    phase: 'lobby', // lobby | draft | rps | dice | action | block_duel | gameover
     mode,
+    format,
+    maxPlayers: format === '2v2' ? 4 : 2,
     includeZodiac,
     round: 0,
-    players: [], // { id, name, team, isAI, draftOptions, heroId, unit, ready }
+    hostId: null,
+    players: [], // { id, name, team: 'blue'|'red', slot: 'B1'|'B2'|'R1'|'R2', isAI, draftOptions, heroId, unit }
     rps: {
       choices: {}, // playerId -> 'rock'|'scissors'|'paper'
       lastReveal: null // { round, choices, winnerId, isTie }
     },
+    dice: {
+      rolls: {}, // playerId -> 1..6
+      lastReveal: null // { round, rolls, blueTotal, redTotal, winnerTeam, isTie }
+    },
     action: {
+      queue: [], // playerIds waiting to act this round
       activePlayerId: null,
       remainingActions: 0
     },
-    blockDuel: null, // { defenderId, attackerId, bodyIndex, choices: {}, lastReveal }
-    winnerId: null,
+    blockDuel: null, // { defenderId, gamblerId, attackerId, bodyIndex, choices: {}, lastReveal, resumeContext }
+    winnerId: null, // playerId (1v1) or team ('blue'|'red') or 'draw'
+    winnerTeam: null, // 'blue' | 'red' | 'draw'
     winReason: null,
     logs: [],
-    lastEvent: null, // for UI animations
+    lastEvent: null,
     eventSeq: 0
   };
+}
+
+function getClashPhase(state) {
+  return state.format === '2v2' ? 'dice' : 'rps';
+}
+
+function assignPlayerSlots(state) {
+  let bCount = 0;
+  let rCount = 0;
+  for (const p of state.players) {
+    if (!p.team) {
+      p.team = bCount <= rCount ? 'blue' : 'red';
+    }
+    if (p.team === 'blue') {
+      bCount += 1;
+      p.slot = `B${bCount}`;
+    } else {
+      rCount += 1;
+      p.slot = `R${rCount}`;
+    }
+  }
 }
 
 function addLog(state, text, type = 'info') {
@@ -76,7 +108,7 @@ function addLog(state, text, type = 'info') {
     type,
     text
   });
-  if (state.logs.length > 80) {
+  if (state.logs.length > 100) {
     state.logs.shift();
   }
 }
@@ -91,14 +123,17 @@ function setLastEvent(state, kind, payload = {}) {
 }
 
 function startDraft(state) {
+  assignPlayerSlots(state);
   const pool = HEROES.filter(h => state.includeZodiac || h.tier === 'standard');
   const shuffled = shuffle(pool);
   state.phase = 'draft';
   state.round = 0;
   state.winnerId = null;
+  state.winnerTeam = null;
   state.winReason = null;
   state.rps = { choices: {}, lastReveal: null };
-  state.action = { activePlayerId: null, remainingActions: 0 };
+  state.dice = { rolls: {}, lastReveal: null };
+  state.action = { queue: [], activePlayerId: null, remainingActions: 0 };
   state.blockDuel = null;
   state.logs = [];
 
@@ -108,20 +143,25 @@ function startDraft(state) {
     p.unit = null;
   });
 
-  addLog(state, '战斗准备！双方各抽取3张身份牌，请秘密选择1张出战。', 'system');
+  addLog(
+    state,
+    state.format === '2v2'
+      ? '2v2 战斗准备！4名玩家各抽取3张身份牌，请秘密选择1张出战。'
+      : '战斗准备！双方各抽取3张身份牌，请秘密选择1张出战。',
+    'system'
+  );
   return state;
 }
 
-function createUnitForHero(heroId, playerIndex) {
+function createUnitForHero(heroId, team) {
   const hero = HERO_MAP[heroId];
   if (!hero) throw new Error('Unknown hero: ' + heroId);
 
-  // P1 faces right (+1), negative side is own backline; P2 faces left (-1), positive side is own backline
-  const facing = playerIndex === 0 ? 1 : -1;
+  // Blue faces right (+1), backline at -2; Red faces left (-1), backline at +2
+  const facing = team === 'blue' ? 1 : -1;
   const startX = hero.startOffset ? hero.startOffset * facing : 0;
   const startZ = clamp(hero.startZ || 0, 0, BOARD_MAX_Z);
 
-  // Initial weapon before step1
   let weapon = 'none';
   if (!hero.step1Skill) {
     if (heroId === 'combo' || heroId === 'taurus') weapon = 'fist';
@@ -145,30 +185,30 @@ function createUnitForHero(heroId, playerIndex) {
     bodies,
     merged: false,
     step1Done: !hero.step1Skill,
-    weapon, // none | blade | gun | katana | shield | pistol | medkit | elbow | mg | fist | berserker_gun | wrench | bow | scorpion_tail | twin_strike | grenade
+    weapon,
     katanaUses: 0,
-    shieldHp: 0, // 盾兵 8血/4血护盾
+    shieldHp: 0,
     raiseShieldUsed: false,
     holdShieldUnlocked: false,
     holdShieldUsed: false,
     c4Used: false,
-    ammo: 0, // 手枪兵上膛次数
+    ammo: 0,
     injectionUsed: false,
     mgHeated: false,
     winStreak: 0,
-    blockShields: heroId === 'engineer' ? 1 : 0, // 工程师抵伤护盾(0-2)
+    blockShields: heroId === 'engineer' ? 1 : 0,
     turrets: heroId === 'engineer' ? [{ id: 't1', hp: 1 }] : [],
     turretSeq: heroId === 'engineer' ? 1 : 0,
     timeBombUsed: false,
-    timeBombTargetId: null, // placed on opponent playerId
+    timeBombTargetId: null,
     goldenShieldsLeft: heroId === 'taurus' ? 6 : 0,
     goldenShieldActive: false,
     canFly: heroId === 'scorpio',
     maxZ: BOARD_MAX_Z,
-    ascended: false, // 射手座飞升
-    poisonedBy: null, // playerId of scorpio/learner who poisoned this unit
+    ascended: false,
+    poisonedBy: null,
     grievousWoundTurns: 0,
-    learnedSkills: [], // Scholar learned skill ids
+    learnedSkills: [],
     speedBonus: 0,
     erased: false
   };
@@ -181,19 +221,22 @@ function selectHero(state, playerId, heroId) {
   if (!player.draftOptions.includes(heroId)) return { error: '未抽中该角色' };
   if (player.heroId) return { error: '已经选择过角色' };
 
+  assignPlayerSlots(state);
   player.heroId = heroId;
-  const idx = state.players.indexOf(player);
-  player.unit = createUnitForHero(heroId, idx);
+  player.unit = createUnitForHero(heroId, player.team);
 
-  // Check if all players picked
   if (state.players.every(p => p.heroId)) {
-    state.phase = 'rps';
+    state.phase = getClashPhase(state);
     state.round = 1;
-    const summary = state.players
-      .map(p => `${p.name} 亮出【${HERO_MAP[p.heroId].name}】(${formatCoord(p.unit.bodies[0])})`)
-      .join(' VS ');
-    addLog(state, `身份揭晓！${summary}`, 'system');
-    // Check Sagittarius ascend trigger on match start
+    const blueSummary = state.players
+      .filter(p => p.team === 'blue')
+      .map(p => `[${p.slot}]${p.name}·${HERO_MAP[p.heroId].name}${formatCoord(p.unit.bodies[0])}`)
+      .join(' & ');
+    const redSummary = state.players
+      .filter(p => p.team === 'red')
+      .map(p => `[${p.slot}]${p.name}·${HERO_MAP[p.heroId].name}${formatCoord(p.unit.bodies[0])}`)
+      .join(' & ');
+    addLog(state, `身份揭晓！蓝队(${blueSummary}) VS 红队(${redSummary})`, 'system');
     checkSagittariusAscend(state);
     setLastEvent(state, 'match_start', {});
   }
@@ -204,8 +247,37 @@ function formatCoord(body) {
   return `(${body.x}, z=${body.z})`;
 }
 
+function isPlayerAlive(player) {
+  if (!player || !player.unit || player.unit.erased) return false;
+  return player.unit.bodies.some(b => b.alive);
+}
+
+function getAllies(state, playerId) {
+  const me = state.players.find(p => p.id === playerId);
+  if (!me) return [];
+  return state.players.filter(p => p.team === me.team);
+}
+
+function getAliveAllies(state, playerId) {
+  return getAllies(state, playerId).filter(isPlayerAlive);
+}
+
+function getEnemies(state, playerId) {
+  const me = state.players.find(p => p.id === playerId);
+  if (!me) return [];
+  return state.players.filter(p => p.team !== me.team);
+}
+
+function getAliveEnemies(state, playerId) {
+  return getEnemies(state, playerId).filter(isPlayerAlive);
+}
+
+function getAliveTeamPlayers(state, team) {
+  return state.players.filter(p => p.team === team && isPlayerAlive(p));
+}
+
 function getOpponent(state, playerId) {
-  return state.players.find(p => p.id !== playerId);
+  return getAliveEnemies(state, playerId)[0] || getEnemies(state, playerId)[0] || null;
 }
 
 function hasSkill(unit, skillId) {
@@ -227,14 +299,14 @@ function getUnitSpeed(unit) {
 }
 
 function getAliveBodies(unit) {
+  if (!unit) return [];
   return unit.bodies
     .map((b, index) => ({ body: b, index }))
     .filter(item => item.body.alive);
 }
 
-function isPlayerAlive(player) {
-  if (!player.unit || player.unit.erased) return false;
-  return player.unit.bodies.some(b => b.alive);
+function formatPlayerTag(p) {
+  return p.slot ? `[${p.slot}]${p.name}` : p.name;
 }
 
 function checkSagittariusAscend(state) {
@@ -242,16 +314,21 @@ function checkSagittariusAscend(state) {
     if (!isPlayerAlive(p)) continue;
     if (p.unit.heroId !== 'sagittarius' || p.unit.ascended) continue;
     const myBody = p.unit.bodies[0];
-    const opp = getOpponent(state, p.id);
-    if (!opp || !isPlayerAlive(opp)) continue;
-    const closeEnemy = opp.unit.bodies.some(eb => eb.alive && Math.abs(eb.x - myBody.x) <= 1);
+    const enemies = getAliveEnemies(state, p.id);
+    const closeEnemy = enemies.some(e =>
+      e.unit.bodies.some(eb => eb.alive && Math.abs(eb.x - myBody.x) <= 1)
+    );
     if (closeEnemy) {
       p.unit.ascended = true;
       p.unit.canFly = true;
       p.unit.maxZ = BOARD_MAX_Z;
       myBody.z = BOARD_MAX_Z;
       myBody.isJumping = false;
-      addLog(state, `${p.name}【射手座】触发〔飞升〕！瞬间升空并持续飞行于 (${myBody.x}, z=${BOARD_MAX_Z})！`, 'skill');
+      addLog(
+        state,
+        `${formatPlayerTag(p)}【射手座】触发〔飞升〕！瞬间升空并持续飞行于 (${myBody.x}, z=${BOARD_MAX_Z})！`,
+        'skill'
+      );
       setLastEvent(state, 'ascend', { playerId: p.id });
     }
   }
@@ -298,24 +375,20 @@ function computeAttackDamage(attackerPlayer, attackerBody, targetBody, weaponOve
       dmg = 1;
   }
 
-  // Learned spin_up bonus for Scholar
   if (unit.heroId === 'scholar' && unit.mgHeated && weapon === 'gun') {
     dmg = Math.max(dmg, 3);
   }
 
-  // Learned divine_shot bonus for Scholar
   if (unit.heroId === 'scholar' && unit.learnedSkills.includes('divine_shot') && weapon === 'gun') {
     const dx = Math.abs(attackerBody.x - targetBody.x);
     const dz = Math.abs(attackerBody.z - targetBody.z);
     dmg += attackerBody.z > 0 ? dx + dz : dx;
   }
 
-  // Combo streak passive (连击兵 or learned)
   if (hasSkill(unit, 'combo_streak') && unit.winStreak > 1) {
     dmg += unit.winStreak - 1;
   }
 
-  // Berserker blood trail passive (敢死队 or learned)
   if (hasSkill(unit, 'blood_trail')) {
     const lost = Math.max(0, attackerBody.maxHp - attackerBody.hp);
     dmg += Math.floor(lost / 2);
@@ -337,26 +410,31 @@ function canHitTarget(attackerUnit, attackerBody, targetBody) {
   const dz = Math.abs(attackerBody.z - targetBody.z);
 
   if (weapon === 'bow' || weapon === 'pistol') {
-    return true; // Full board, ignores Z
+    return true;
   }
   if (weapon === 'gun' || weapon === 'mg' || weapon === 'berserker_gun') {
-    return dx <= 5; // Ranged 5 tiles, ignores Z
+    return dx <= 5;
   }
   if (weapon === 'wrench') {
-    return dx <= 3 && dz <= 1; // Engineer sidearm/wrench hits up to 3 tiles across Z0-Z1
+    return dx <= 3 && dz <= 1;
   }
   if (weapon === 'scorpion_tail') {
-    return dx <= 1 && dz <= 1; // Tail sting from Z1 down to Z0 (or same height)
+    return dx <= 1 && dz <= 1;
   }
   if (weapon === 'elbow') {
-    return dx + dz <= 1; // Airstrike elbow distance 1 (hits directly below or horizontally adjacent)
+    return dx + dz <= 1;
   }
-  // Jumping melee attack can strike both aerial Z1 and ground Z0 targets within dx <= 1!
   if (attackerBody.isJumping) {
     return dx <= 1 && dz <= 1;
   }
-  // Grounded/regular melee (blade, katana, fist, medkit, shield, twin_strike) requires same height Z
   return dx <= 1 && dz === 0;
+}
+
+function findBlockDuelGambler(state, defender) {
+  // First check defender themselves, then alive teammates (e.g., Shield Soldier protecting teammate!)
+  if (hasSkill(defender.unit, 'block_duel')) return defender;
+  const allies = getAliveAllies(state, defender.id);
+  return allies.find(a => a.id !== defender.id && hasSkill(a.unit, 'block_duel')) || null;
 }
 
 function applyDamage(state, attackerId, defenderId, bodyIndex, rawDamage, options = {}) {
@@ -373,14 +451,15 @@ function applyDamage(state, attackerId, defenderId, bodyIndex, rawDamage, option
     isOneShot3 = false,
     isErase = false,
     ignoreArmor = false,
-    canTriggerOnHit = false
+    canTriggerOnHit = false,
+    resumeContext = 'action'
   } = options;
 
   // Highest priority: Erase (手枪兵 5/7 charges)
   if (isErase) {
     body.hp = 0;
     body.alive = false;
-    addLog(state, `⚡【最高优先级】${defender.name} 的 ${body.label} 被「${source}」直接抹除！`, 'kill');
+    addLog(state, `⚡【最高优先级】${formatPlayerTag(defender)} 的 ${body.label} 被「${source}」直接抹除！`, 'kill');
     setLastEvent(state, 'erase', { attackerId, defenderId, bodyIndex });
     checkWinCondition(state);
     return { killed: true, erased: true };
@@ -389,7 +468,7 @@ function applyDamage(state, attackerId, defenderId, bodyIndex, rawDamage, option
   // Golden shield (金牛座)
   if (unit.goldenShieldActive) {
     unit.goldenShieldActive = false;
-    addLog(state, `🛡️ ${defender.name} 的〔金盾〕完全抵挡了来自「${source}」的伤害！`, 'shield');
+    addLog(state, `🛡️ ${formatPlayerTag(defender)} 的〔金盾〕完全抵挡了来自「${source}」的伤害！`, 'shield');
     setLastEvent(state, 'shield_block', { defenderId, shieldType: 'golden' });
     return { blocked: true };
   }
@@ -397,7 +476,7 @@ function applyDamage(state, attackerId, defenderId, bodyIndex, rawDamage, option
   // Engineer block shield
   if (unit.blockShields > 0) {
     unit.blockShields -= 1;
-    addLog(state, `🛡️ ${defender.name} 的护盾抵挡了「${source}」（剩余护盾：${unit.blockShields}）`, 'shield');
+    addLog(state, `🛡️ ${formatPlayerTag(defender)} 的护盾抵挡了「${source}」（剩余护盾：${unit.blockShields}）`, 'shield');
     setLastEvent(state, 'shield_block', { defenderId, shieldType: 'engineer' });
     return { blocked: true };
   }
@@ -407,7 +486,7 @@ function applyDamage(state, attackerId, defenderId, bodyIndex, rawDamage, option
     if (isOneShot3) {
       unit.shieldHp = 0;
       handleShieldSoldierBreak(state, defender);
-      addLog(state, `💥 ${attacker ? attacker.name : ''} 的〔一枪〕直接击碎了 ${defender.name} 的盾牌！`, 'shield');
+      addLog(state, `💥 ${attacker ? formatPlayerTag(attacker) : ''} 的〔一枪〕直接击碎了 ${formatPlayerTag(defender)} 的盾牌！`, 'shield');
       setLastEvent(state, 'shield_break', { defenderId });
       return { blocked: true };
     }
@@ -420,7 +499,7 @@ function applyDamage(state, attackerId, defenderId, bodyIndex, rawDamage, option
     const overflow = roundHalf(shieldDmg - absorbed);
     addLog(
       state,
-      `🛡️ ${defender.name} 的盾牌吸收了 ${absorbed} 点伤害（盾剩余 ${unit.shieldHp} 血）。`,
+      `🛡️ ${formatPlayerTag(defender)} 的盾牌吸收了 ${absorbed} 点伤害（盾剩余 ${unit.shieldHp} 血）。`,
       'shield'
     );
     if (unit.shieldHp <= 0) {
@@ -433,10 +512,8 @@ function applyDamage(state, attackerId, defenderId, bodyIndex, rawDamage, option
     rawDamage = overflow;
   }
 
-  // OneShot3 without shield -> lethal
   let finalDmg = isOneShot3 ? body.hp + 99 : rawDamage;
 
-  // Taurus Golden Armor (all damage / 2, keeping 0.5 precision)
   if (!ignoreArmor && !isOneShot3 && hasSkill(unit, 'golden_armor')) {
     finalDmg = roundHalf(finalDmg / 2);
   }
@@ -444,14 +521,13 @@ function applyDamage(state, attackerId, defenderId, bodyIndex, rawDamage, option
   body.hp = roundHalf(body.hp - finalDmg);
   addLog(
     state,
-    `💥 ${defender.name}（${body.label}）受到「${source}」${isOneShot3 ? '致命' : finalDmg + '点'}伤害！（剩余 ${Math.max(0, body.hp)}/${body.maxHp} 血）`,
+    `💥 ${formatPlayerTag(defender)}（${body.label}）受到「${source}」${isOneShot3 ? '致命' : finalDmg + '点'}伤害！（剩余 ${Math.max(0, body.hp)}/${body.maxHp} 血）`,
     'damage'
   );
   setLastEvent(state, 'damage', { attackerId, defenderId, bodyIndex, amount: isOneShot3 ? 99 : finalDmg });
 
   applyOnHitEffects(state, attacker, defender, canTriggerOnHit);
 
-  // Check lethal
   if (body.hp <= 0) {
     // Gemini converge check
     if (unit.heroId === 'gemini' && !unit.merged) {
@@ -474,7 +550,7 @@ function applyDamage(state, attackerId, defenderId, bodyIndex, rawDamage, option
         ];
         addLog(
           state,
-          `✨ ${defender.name}【双子座】触发〔聚合〕！双体融合为「双子聚合体」，血量变为 ${mergedHp}，伤害变为2，速度-1！`,
+          `✨ ${formatPlayerTag(defender)}【双子座】触发〔聚合〕！双体融合为「双子聚合体」，血量变为 ${mergedHp}，伤害变为2，速度-1！`,
           'skill'
         );
         setLastEvent(state, 'converge', { defenderId });
@@ -482,30 +558,43 @@ function applyDamage(state, attackerId, defenderId, bodyIndex, rawDamage, option
       }
     }
 
-    // Shield soldier block_duel gamble check (only if killer exists & not self-damage)
-    if (hasSkill(unit, 'block_duel') && attacker && attacker.id !== defender.id) {
+    // Shield soldier block_duel gamble check (self OR alive Shield Soldier teammate!)
+    const gambler = attacker && attacker.team !== defender.team ? findBlockDuelGambler(state, defender) : null;
+    if (gambler) {
       body.hp = 0;
       state.phase = 'block_duel';
       state.blockDuel = {
         defenderId: defender.id,
+        gamblerId: gambler.id,
         attackerId: attacker.id,
         bodyIndex,
         choices: {},
         lastReveal: null,
-        resumePhase: state.action.remainingActions > 0 ? 'action' : 'rps'
+        resumeContext
       };
-      addLog(
-        state,
-        `⚔️ ${defender.name} 进入濒死！触发博弈技〔格挡〕——与 ${attacker.name} 进行生死石头剪刀布！`,
-        'gamble'
-      );
-      setLastEvent(state, 'block_duel_start', { defenderId: defender.id, attackerId: attacker.id });
+      const protectText =
+        gambler.id === defender.id
+          ? `${formatPlayerTag(defender)} 进入濒死！触发博弈技〔格挡〕——与 ${formatPlayerTag(attacker)} 进行生死石头剪刀布！`
+          : `🛡️ ${formatPlayerTag(defender)} 濒死！队友 ${formatPlayerTag(gambler)} 挺身触发〔格挡〕——代替队友与 ${formatPlayerTag(attacker)} 生死猜拳！`;
+      addLog(state, `⚔️ ${protectText}`, 'gamble');
+      setLastEvent(state, 'block_duel_start', {
+        defenderId: defender.id,
+        gamblerId: gambler.id,
+        attackerId: attacker.id
+      });
       return { pendingBlockDuel: true };
     }
 
     body.hp = 0;
     body.alive = false;
-    addLog(state, `☠️ ${defender.name}（${body.label}）阵亡！`, 'kill');
+    addLog(state, `☠️ ${formatPlayerTag(defender)}（${body.label}）阵亡！`, 'kill');
+    // Note Scorpio deathrattle venom boost if Scorpio died while teammates live!
+    if (hasSkill(unit, 'venom') && !isPlayerAlive(defender)) {
+      const poisonedEnemies = state.players.filter(p => isPlayerAlive(p) && p.unit.poisonedBy === defender.id);
+      if (poisonedEnemies.length > 0) {
+        addLog(state, `☠️ ${formatPlayerTag(defender)} 阵亡触发〔剧毒〕亡语！敌方中毒伤害提升至每回合 -2 血！`, 'debuff');
+      }
+    }
     checkWinCondition(state);
     return { killed: true };
   }
@@ -519,51 +608,73 @@ function handleShieldSoldierBreak(state, player) {
   unit.weapon = 'gun';
   if (unit.raiseShieldUsed && !unit.holdShieldUsed && !unit.holdShieldUnlocked) {
     unit.holdShieldUnlocked = true;
-    addLog(state, `🔄 ${player.name} 的盾牌被击碎！自动换回【枪】并解锁限定技〔举盾〕！`, 'skill');
+    addLog(state, `🔄 ${formatPlayerTag(player)} 的盾牌被击碎！自动换回【枪】并解锁限定技〔举盾〕！`, 'skill');
   } else {
-    addLog(state, `🔄 ${player.name} 的盾牌被击碎！自动换回【枪】！`, 'skill');
+    addLog(state, `🔄 ${formatPlayerTag(player)} 的盾牌被击碎！自动换回【枪】！`, 'skill');
   }
 }
 
 function applyOnHitEffects(state, attacker, defender, canTriggerOnHit) {
-  if (!canTriggerOnHit || !attacker || attacker.id === defender.id) return;
+  if (!canTriggerOnHit || !attacker || attacker.team === defender.team) return;
   if (hasSkill(attacker.unit, 'grievous_wound')) {
     defender.unit.grievousWoundTurns = 2;
-    addLog(state, `🩸 ${defender.name} 陷入〔重伤〕（2回合内回血-1）！`, 'debuff');
+    addLog(state, `🩸 ${formatPlayerTag(defender)} 陷入〔重伤〕（2回合内回血-1）！`, 'debuff');
   }
   if (hasSkill(attacker.unit, 'venom')) {
     if (!defender.unit.poisonedBy) {
       defender.unit.poisonedBy = attacker.id;
-      addLog(state, `☠️ ${defender.name} 中了〔剧毒〕（每回合结束血量-1）！`, 'debuff');
+      addLog(state, `☠️ ${formatPlayerTag(defender)} 中了〔剧毒〕（每回合结束血量-1）！`, 'debuff');
     }
   }
 }
 
 function checkWinCondition(state) {
   if (state.phase === 'gameover') return true;
-  const alive = state.players.filter(p => isPlayerAlive(p));
-  if (alive.length === 1) {
+  const blueAlive = getAliveTeamPlayers(state, 'blue');
+  const redAlive = getAliveTeamPlayers(state, 'red');
+
+  if (blueAlive.length > 0 && redAlive.length === 0) {
     state.phase = 'gameover';
-    state.winnerId = alive[0].id;
-    state.winReason = `${alive[0].name}（${HERO_MAP[alive[0].heroId].name}）击败了对手，赢得胜利！`;
+    state.winnerTeam = 'blue';
+    state.winnerId = state.format === '2v2' ? 'blue' : blueAlive[0].id;
+    state.winReason =
+      state.format === '2v2'
+        ? `蓝队（${state.players.filter(p => p.team === 'blue').map(p => p.name).join(' & ')}）击败了红队全员，赢得 2v2 胜利！`
+        : `${blueAlive[0].name}（${HERO_MAP[blueAlive[0].heroId].name}）击败了对手，赢得胜利！`;
     addLog(state, `🏆 ${state.winReason}`, 'victory');
-    setLastEvent(state, 'gameover', { winnerId: alive[0].id });
+    setLastEvent(state, 'gameover', { winnerId: state.winnerId, winnerTeam: 'blue' });
     return true;
   }
-  if (alive.length === 0) {
+
+  if (redAlive.length > 0 && blueAlive.length === 0) {
     state.phase = 'gameover';
-    state.winnerId = 'draw';
-    state.winReason = '双方同归于尽，本局平局！';
-    addLog(state, `⚖️ ${state.winReason}`, 'victory');
-    setLastEvent(state, 'gameover', { winnerId: 'draw' });
+    state.winnerTeam = 'red';
+    state.winnerId = state.format === '2v2' ? 'red' : redAlive[0].id;
+    state.winReason =
+      state.format === '2v2'
+        ? `红队（${state.players.filter(p => p.team === 'red').map(p => p.name).join(' & ')}）击败了蓝队全员，赢得 2v2 胜利！`
+        : `${redAlive[0].name}（${HERO_MAP[redAlive[0].heroId].name}）击败了对手，赢得胜利！`;
+    addLog(state, `🏆 ${state.winReason}`, 'victory');
+    setLastEvent(state, 'gameover', { winnerId: state.winnerId, winnerTeam: 'red' });
     return true;
   }
+
+  if (blueAlive.length === 0 && redAlive.length === 0) {
+    state.phase = 'gameover';
+    state.winnerTeam = 'draw';
+    state.winnerId = 'draw';
+    state.winReason = '双方全员阵亡，本局平局！';
+    addLog(state, `⚖️ ${state.winReason}`, 'victory');
+    setLastEvent(state, 'gameover', { winnerId: 'draw', winnerTeam: 'draw' });
+    return true;
+  }
+
   return false;
 }
 
-// Instant actions (free, can be triggered during rps or action phase)
-function executeInstantAction(state, playerId, actionType) {
-  if (state.phase !== 'rps' && state.phase !== 'action') {
+// Instant actions (free, can be triggered during rps, dice, or action phase)
+function executeInstantAction(state, playerId, actionType, targetPlayerId) {
+  if (state.phase !== 'rps' && state.phase !== 'dice' && state.phase !== 'action') {
     return { error: '当前阶段无法触发即时技能' };
   }
   const player = state.players.find(p => p.id === playerId);
@@ -575,11 +686,12 @@ function executeInstantAction(state, playerId, actionType) {
     const target = state.players.find(p => p.id === unit.timeBombTargetId);
     unit.timeBombTargetId = null;
     if (!target || !isPlayerAlive(target)) return { error: '目标已阵亡' };
-    addLog(state, `💣 ${player.name} 随时引爆了〔定时炸弹〕！`, 'skill');
+    addLog(state, `💣 ${formatPlayerTag(player)} 随时引爆了安放在 ${formatPlayerTag(target)} 身上的〔定时炸弹〕！`, 'skill');
     const aliveBodies = getAliveBodies(target.unit);
     if (aliveBodies.length > 0) {
       applyDamage(state, player.id, target.id, aliveBodies[0].index, 3, {
-        source: '定时炸弹'
+        source: '定时炸弹',
+        resumeContext: state.phase
       });
     }
     return { ok: true };
@@ -589,21 +701,132 @@ function executeInstantAction(state, playerId, actionType) {
     if (!hasSkill(unit, 'golden_shield') || unit.goldenShieldsLeft <= 0) {
       return { error: '没有剩余金盾' };
     }
-    if (unit.goldenShieldActive) {
-      return { error: '当前已有激活中的金盾' };
+    const target = targetPlayerId
+      ? state.players.find(p => p.id === targetPlayerId && isPlayerAlive(p))
+      : player;
+    if (!target) return { error: '目标不存在或已阵亡' };
+    if (target.unit.goldenShieldActive) {
+      return { error: `${formatPlayerTag(target)} 已有激活中的金盾` };
     }
     unit.goldenShieldsLeft -= 1;
-    unit.goldenShieldActive = true;
+    target.unit.goldenShieldActive = true;
+    const targetText = target.id === player.id ? '自己' : formatPlayerTag(target);
     addLog(
       state,
-      `✨ ${player.name} 激活〔金盾〕！（抵挡下一次伤害，剩余金盾：${unit.goldenShieldsLeft}）`,
+      `✨ ${formatPlayerTag(player)} 为 ${targetText} 激活〔金盾〕！（抵挡下一次伤害，剩余金盾：${unit.goldenShieldsLeft}）`,
       'skill'
     );
-    setLastEvent(state, 'golden_shield', { playerId: player.id });
+    setLastEvent(state, 'golden_shield', { playerId: player.id, targetPlayerId: target.id });
     return { ok: true };
   }
 
   return { error: '未知即时技能' };
+}
+
+function applyTeamClashResult(state, winningTeam) {
+  const losingTeam = winningTeam === 'blue' ? 'red' : 'blue';
+  const winners = getAliveTeamPlayers(state, winningTeam);
+  const losers = getAliveTeamPlayers(state, losingTeam);
+
+  for (const w of winners) {
+    w.unit.winStreak += 1;
+  }
+  for (const l of losers) {
+    l.unit.winStreak = 0;
+    if (l.unit.mgHeated) {
+      l.unit.mgHeated = false;
+      addLog(state, `❄️ ${formatPlayerTag(l)} 连胜中断，机枪〔预热〕失效！`, 'debuff');
+    }
+    if (!l.unit.canFly) {
+      for (const body of l.unit.bodies) {
+        if (body.alive && body.isJumping) {
+          body.isJumping = false;
+          body.z = 0;
+          addLog(state, `⬇️ ${formatPlayerTag(l)}（${body.label}）拼点失利，从空中落回地面 (${body.x}, z=0)！`, 'move');
+        }
+      }
+    }
+  }
+
+  const queue = winners.map(w => w.id);
+  state.action = {
+    queue,
+    activePlayerId: queue[0] || null,
+    remainingActions: queue.length
+  };
+}
+
+// 2v2 Dice Roll clash (whichever team has the higher total rolls acts!)
+function submitDiceRoll(state, playerId, fixedRoll) {
+  if (state.phase !== 'dice') return { error: '当前不在掷骰子阶段' };
+  const player = state.players.find(p => p.id === playerId);
+  if (!player) return { error: '玩家不存在' };
+  if (!isPlayerAlive(player)) return { error: '你已阵亡，无法掷骰子' };
+  if (state.dice.rolls[playerId]) return { error: '本局已掷骰子，等待其他玩家' };
+
+  const roll =
+    typeof fixedRoll === 'number' && fixedRoll >= 1 && fixedRoll <= 6
+      ? Math.floor(fixedRoll)
+      : Math.floor(Math.random() * 6) + 1;
+  state.dice.rolls[playerId] = roll;
+
+  const alivePlayers = state.players.filter(isPlayerAlive);
+  if (alivePlayers.every(p => state.dice.rolls[p.id])) {
+    const blueAlive = getAliveTeamPlayers(state, 'blue');
+    const redAlive = getAliveTeamPlayers(state, 'red');
+    const blueTotal = blueAlive.reduce((sum, p) => sum + (state.dice.rolls[p.id] || 0), 0);
+    const redTotal = redAlive.reduce((sum, p) => sum + (state.dice.rolls[p.id] || 0), 0);
+    const rollsCopy = { ...state.dice.rolls };
+
+    if (blueTotal === redTotal) {
+      state.dice.lastReveal = {
+        round: state.round,
+        rolls: rollsCopy,
+        blueTotal,
+        redTotal,
+        winnerTeam: null,
+        isTie: true
+      };
+      state.dice.rolls = {};
+      addLog(
+        state,
+        `🎲 第${state.round}局掷骰子：蓝队 ${blueTotal} 点 VS 红队 ${redTotal} 点 — 平局！双方重新掷骰子。`,
+        'rps'
+      );
+      setLastEvent(state, 'dice_tie', state.dice.lastReveal);
+      return { ok: true, resolved: true, tie: true, roll };
+    }
+
+    const winnerTeam = blueTotal > redTotal ? 'blue' : 'red';
+    state.dice.lastReveal = {
+      round: state.round,
+      rolls: rollsCopy,
+      blueTotal,
+      redTotal,
+      winnerTeam,
+      isTie: false
+    };
+    state.dice.rolls = {};
+
+    applyTeamClashResult(state, winnerTeam);
+
+    const detailBlue = blueAlive.map(p => `${p.slot}:${rollsCopy[p.id]}`).join('+');
+    const detailRed = redAlive.map(p => `${p.slot}:${rollsCopy[p.id]}`).join('+');
+    addLog(
+      state,
+      `🎲 第${state.round}局掷骰子：蓝队(${detailBlue}=${blueTotal}) VS 红队(${detailRed}=${redTotal}) — ${TEAM_LABELS[winnerTeam]}点数更大，全队获得行动权！`,
+      'rps'
+    );
+    setLastEvent(state, 'dice_win', state.dice.lastReveal);
+
+    const turretStopped = fireTurrets(state);
+    if (turretStopped) return { ok: true, resolved: true, roll };
+
+    advanceActionQueueOrStart(state);
+    return { ok: true, resolved: true, winnerTeam, roll };
+  }
+
+  return { ok: true, resolved: false, roll };
 }
 
 function submitRps(state, playerId, choice) {
@@ -644,26 +867,6 @@ function submitRps(state, playerId, choice) {
     }
 
     const winner = cmp > 0 ? p1 : p2;
-    const loser = cmp > 0 ? p2 : p1;
-
-    winner.unit.winStreak += 1;
-    loser.unit.winStreak = 0;
-    if (loser.unit.mgHeated) {
-      loser.unit.mgHeated = false;
-      addLog(state, `❄️ ${loser.name} 连胜中断，机枪〔预热〕失效！`, 'debuff');
-    }
-
-    // If the RPS loser was mid-jump (non-flying), they immediately fall back to ground Z=0!
-    if (!loser.unit.canFly) {
-      for (const body of loser.unit.bodies) {
-        if (body.alive && body.isJumping) {
-          body.isJumping = false;
-          body.z = 0;
-          addLog(state, `⬇️ ${loser.name}（${body.label}）猜拳失败，从空中落回地面 (${body.x}, z=0)！`, 'move');
-        }
-      }
-    }
-
     state.rps.lastReveal = {
       round: state.round,
       choices: { [p1.id]: c1, [p2.id]: c2 },
@@ -671,10 +874,8 @@ function submitRps(state, playerId, choice) {
       isTie: false
     };
     state.rps.choices = {};
-    state.action = {
-      activePlayerId: winner.id,
-      remainingActions: 1
-    };
+
+    applyTeamClashResult(state, winner.team);
 
     addLog(
       state,
@@ -686,36 +887,56 @@ function submitRps(state, playerId, choice) {
       choices: state.rps.lastReveal.choices
     });
 
-    // High-priority Engineer Turrets fire before winner's action!
     const turretStopped = fireTurrets(state);
     if (turretStopped) return { ok: true, resolved: true };
 
-    if (!checkWinCondition(state) && state.phase !== 'block_duel') {
-      state.phase = 'action';
-    }
+    advanceActionQueueOrStart(state);
     return { ok: true, resolved: true, winnerId: winner.id };
   }
 
   return { ok: true, resolved: false };
 }
 
+function advanceActionQueueOrStart(state) {
+  if (checkWinCondition(state) || state.phase === 'block_duel') return;
+  state.action.queue = state.action.queue.filter(pid => {
+    const p = state.players.find(pl => pl.id === pid);
+    return isPlayerAlive(p);
+  });
+  state.action.remainingActions = state.action.queue.length;
+  if (state.action.queue.length > 0) {
+    state.action.activePlayerId = state.action.queue[0];
+    state.phase = 'action';
+  } else {
+    finishRoundEnd(state);
+  }
+}
+
 function fireTurrets(state) {
   for (const p of state.players) {
     if (!isPlayerAlive(p)) continue;
     if (!p.unit.turrets || p.unit.turrets.length === 0) continue;
-    const opp = getOpponent(state, p.id);
-    if (!opp || !isPlayerAlive(opp)) continue;
 
     const count = p.unit.turrets.length;
-    addLog(state, `🔫 【高优先级】${p.name} 的 ${count} 座炮台自动开火！`, 'skill');
+    const aliveEnemiesNow = getAliveEnemies(state, p.id);
+    if (aliveEnemiesNow.length === 0) continue;
+
+    addLog(state, `🔫 【高优先级】${formatPlayerTag(p)} 的 ${count} 座炮台自动开火！`, 'skill');
     for (let i = 0; i < count; i++) {
-      if (!isPlayerAlive(opp) || state.phase === 'gameover' || state.phase === 'block_duel') {
-        return true;
-      }
-      const aliveBodies = getAliveBodies(opp.unit);
-      if (aliveBodies.length === 0) return true;
-      const res = applyDamage(state, p.id, opp.id, aliveBodies[0].index, 1, {
-        source: '自动炮台'
+      if (state.phase === 'gameover' || state.phase === 'block_duel') return true;
+      const enemies = getAliveEnemies(state, p.id);
+      if (enemies.length === 0) return true;
+      // Pick lowest-HP alive enemy
+      const target = enemies.reduce((best, cur) => {
+        const bHp = getAliveBodies(best.unit)[0]?.body.hp ?? 99;
+        const cHp = getAliveBodies(cur.unit)[0]?.body.hp ?? 99;
+        return cHp < bHp ? cur : best;
+      });
+      const aliveBodies = getAliveBodies(target.unit);
+      if (aliveBodies.length === 0) continue;
+      const res = applyDamage(state, p.id, target.id, aliveBodies[0].index, 1, {
+        source: '自动炮台',
+        resumeContext: 'pre_action'
       });
       if (res.pendingBlockDuel || state.phase === 'gameover') return true;
     }
@@ -726,29 +947,30 @@ function fireTurrets(state) {
 function submitBlockDuelRps(state, playerId, choice) {
   const duel = state.blockDuel;
   if (!duel) return { error: '无格挡博弈' };
-  if (playerId !== duel.defenderId && playerId !== duel.attackerId) {
+  if (playerId !== duel.gamblerId && playerId !== duel.attackerId) {
     return { error: '你不参与本次格挡博弈' };
   }
   if (duel.choices[playerId]) return { error: '已出拳，等待对手' };
 
   duel.choices[playerId] = choice;
 
-  if (duel.choices[duel.defenderId] && duel.choices[duel.attackerId]) {
-    const defChoice = duel.choices[duel.defenderId];
+  if (duel.choices[duel.gamblerId] && duel.choices[duel.attackerId]) {
+    const defChoice = duel.choices[duel.gamblerId];
     const atkChoice = duel.choices[duel.attackerId];
     const cmp = rpsCompare(defChoice, atkChoice);
     const defender = state.players.find(p => p.id === duel.defenderId);
+    const gambler = state.players.find(p => p.id === duel.gamblerId);
     const attacker = state.players.find(p => p.id === duel.attackerId);
 
     if (cmp === 0) {
       duel.lastReveal = {
-        choices: { [duel.defenderId]: defChoice, [duel.attackerId]: atkChoice },
+        choices: { [duel.gamblerId]: defChoice, [duel.attackerId]: atkChoice },
         isTie: true
       };
       duel.choices = {};
       addLog(
         state,
-        `⚔️ 格挡博弈平局！${defender.name}(${RPS_LABELS[defChoice]}) VS ${attacker.name}(${RPS_LABELS[atkChoice]})，再来一次！`,
+        `⚔️ 格挡博弈平局！${formatPlayerTag(gambler)}(${RPS_LABELS[defChoice]}) VS ${formatPlayerTag(attacker)}(${RPS_LABELS[atkChoice]})，再来一次！`,
         'gamble'
       );
       setLastEvent(state, 'block_duel_tie', { choices: duel.lastReveal.choices });
@@ -756,7 +978,7 @@ function submitBlockDuelRps(state, playerId, choice) {
     }
 
     const body = defender.unit.bodies[duel.bodyIndex];
-    const resumePhase = duel.resumePhase;
+    const resumeContext = duel.resumeContext;
     state.blockDuel = null;
 
     if (cmp > 0) {
@@ -764,25 +986,30 @@ function submitBlockDuelRps(state, playerId, choice) {
       body.alive = true;
       addLog(
         state,
-        `🛡️ 格挡成功！${defender.name}(${RPS_LABELS[defChoice]}) 击败 ${attacker.name}(${RPS_LABELS[atkChoice]})，血量奇迹般变为 1！`,
+        `🛡️ 格挡成功！${formatPlayerTag(gambler)}(${RPS_LABELS[defChoice]}) 击败 ${formatPlayerTag(attacker)}(${RPS_LABELS[atkChoice]})，${formatPlayerTag(defender)} 血量奇迹般变为 1！`,
         'gamble'
       );
-      setLastEvent(state, 'block_duel_win', { defenderId: defender.id });
-      if (resumePhase === 'action' && state.action.remainingActions > 0 && isPlayerAlive(state.players.find(p => p.id === state.action.activePlayerId))) {
-        state.phase = 'action';
-      } else {
-        finishRoundEnd(state);
-      }
+      setLastEvent(state, 'block_duel_win', { defenderId: defender.id, gamblerId: gambler.id });
     } else {
       body.hp = 0;
       body.alive = false;
       addLog(
         state,
-        `☠️ 格挡失败！${defender.name}(${RPS_LABELS[defChoice]}) 负于 ${attacker.name}(${RPS_LABELS[atkChoice]})，直接阵亡！`,
+        `☠️ 格挡失败！${formatPlayerTag(gambler)}(${RPS_LABELS[defChoice]}) 负于 ${formatPlayerTag(attacker)}(${RPS_LABELS[atkChoice]})，${formatPlayerTag(defender)} 直接阵亡！`,
         'kill'
       );
-      setLastEvent(state, 'block_duel_lose', { defenderId: defender.id });
-      checkWinCondition(state);
+      setLastEvent(state, 'block_duel_lose', { defenderId: defender.id, gamblerId: gambler.id });
+      if (checkWinCondition(state)) return { ok: true, resolved: true };
+    }
+
+    // Resume appropriately (clear block_duel phase first so advanceActionQueueOrStart can proceed)
+    state.phase = getClashPhase(state);
+    if (resumeContext === 'rps' || resumeContext === 'dice') {
+      state.phase = getClashPhase(state);
+    } else if (resumeContext === 'pre_action' || resumeContext === 'action') {
+      advanceActionQueueOrStart(state);
+    } else {
+      finishRoundEnd(state);
     }
     return { ok: true, resolved: true };
   }
@@ -795,14 +1022,12 @@ function getAvailableActions(state, playerId) {
     return [];
   }
   const player = state.players.find(p => p.id === playerId);
-  const opp = getOpponent(state, playerId);
   if (!player || !isPlayerAlive(player)) return [];
 
   const unit = player.unit;
   const hero = HERO_MAP[unit.heroId];
   const actions = [];
 
-  // Step 1 locked skill check
   if (!unit.step1Done && hero.step1Skill) {
     actions.push({
       type: 'step1',
@@ -815,15 +1040,14 @@ function getAvailableActions(state, playerId) {
   }
 
   const aliveBodies = getAliveBodies(unit);
-  const oppBodies = opp && isPlayerAlive(opp) ? getAliveBodies(opp.unit) : [];
+  const aliveEnemies = getAliveEnemies(state, playerId);
+  const aliveAllies = getAliveAllies(state, playerId);
   const speed = getUnitSpeed(unit);
 
   // 1. Movement & Jump options per alive body
   for (const { body, index: bodyIndex } of aliveBodies) {
     const prefix = aliveBodies.length > 1 ? `[${body.label}] ` : '';
 
-    // Jumping body (non-flying, currently mid-air at Z=1 after winning next RPS):
-    // Cannot walk horizontally in mid-air; can attack or cast a skill (or fallback land to Z0).
     if (body.isJumping && !unit.canFly) {
       actions.push({
         type: 'land',
@@ -872,7 +1096,7 @@ function getAvailableActions(state, playerId) {
         type: 'jump',
         bodyIndex,
         label: `${prefix}跳跃 (跳至 Z1)`,
-        desc: '跳起滞空至 Z1：下局猜拳获胜可打对面一次或放技能，失败则落回地面',
+        desc: '跳起滞空至 Z1：下局获胜可打对面一次或放技能，失败则落回地面',
         category: 'move',
         enabled: true,
         target: { x: body.x, z: 1 }
@@ -880,29 +1104,37 @@ function getAvailableActions(state, playerId) {
     }
   }
 
-  // 2. Basic Attack (except grenade which uses throw_grenade)
+  // 2. Basic Attack across ALL alive enemies & enemy turrets
   if (unit.weapon !== 'none' && unit.weapon !== 'grenade') {
     for (const { body, index: bodyIndex } of aliveBodies) {
       const prefix = aliveBodies.length > 1 ? `[${body.label}] ` : '';
       const validTargets = [];
-      for (const { body: ob, index: obIdx } of oppBodies) {
-        if (canHitTarget(unit, body, ob)) {
-          const dmg = computeAttackDamage(player, body, ob);
-          validTargets.push({
-            targetType: 'body',
-            bodyIndex: obIdx,
-            label: `${ob.label} (预计${dmg}伤)`
-          });
+      let sampleDmg = null;
+
+      for (const enemy of aliveEnemies) {
+        const enemyBodies = getAliveBodies(enemy.unit);
+        for (const { body: ob, index: obIdx } of enemyBodies) {
+          if (canHitTarget(unit, body, ob)) {
+            const dmg = computeAttackDamage(player, body, ob);
+            if (sampleDmg === null) sampleDmg = dmg;
+            const bodySuffix = enemy.unit.bodies.length > 1 ? `·${ob.label}` : '';
+            validTargets.push({
+              targetType: 'body',
+              targetPlayerId: enemy.id,
+              bodyIndex: obIdx,
+              label: `${formatPlayerTag(enemy)}(${HERO_MAP[enemy.heroId].name}${bodySuffix}) 预计${dmg}伤`
+            });
+          }
         }
-      }
-      // Can also destroy opponent turrets if in range (assume turrets sit at opponent's first alive body position)
-      if (opp && opp.unit.turrets.length > 0 && oppBodies.length > 0) {
-        const turretPos = { x: oppBodies[0].body.x, z: 0 };
-        if (canHitTarget(unit, body, turretPos)) {
-          validTargets.push({
-            targetType: 'turret',
-            label: `摧毁炮台 (剩余${opp.unit.turrets.length}座)`
-          });
+        if (enemy.unit.turrets.length > 0 && enemyBodies.length > 0) {
+          const turretPos = { x: enemyBodies[0].body.x, z: 0 };
+          if (canHitTarget(unit, body, turretPos)) {
+            validTargets.push({
+              targetType: 'turret',
+              targetPlayerId: enemy.id,
+              label: `摧毁 ${formatPlayerTag(enemy)} 炮台 (余${enemy.unit.turrets.length}座)`
+            });
+          }
         }
       }
 
@@ -923,7 +1155,6 @@ function getAvailableActions(state, playerId) {
         scorpion_tail: '蝎尾毒刺',
         twin_strike: unit.merged ? '聚合重击' : '双子突袭'
       };
-      const baseDmg = oppBodies[0] ? computeAttackDamage(player, body, oppBodies[0].body) : 1;
       actions.push({
         type: 'attack',
         bodyIndex,
@@ -931,8 +1162,8 @@ function getAvailableActions(state, playerId) {
         desc: needsHeat
           ? '需先执行【预热】才能射击'
           : validTargets.length > 0
-          ? `预计伤害 ${baseDmg}${isWeaponRanged(unit.weapon) ? ' · 远程' : ' · 近战'}`
-          : '目标不在射程内或与你高度不同，请先移动',
+          ? `可攻击 ${validTargets.length} 个目标${sampleDmg !== null ? ` · 预计${sampleDmg}伤` : ''}${isWeaponRanged(unit.weapon) ? ' · 远程' : ' · 近战'}`
+          : '目标不在射程内或与你高度不同，请先移动或跳跃',
         category: 'attack',
         enabled: !needsHeat && validTargets.length > 0,
         targets: validTargets
@@ -956,7 +1187,7 @@ function getAvailableActions(state, playerId) {
     actions.push({
       type: 'throw_grenade',
       label: '投掷手榴弹',
-      desc: '投掷0~2格，半径1格（含落点正上方Z1）敌方2伤、自己1伤',
+      desc: '投掷0~2格，半径1格内敌方2伤、友方(含队友与自己)1伤',
       category: 'attack',
       enabled: true,
       targets: throwTargets
@@ -964,7 +1195,6 @@ function getAvailableActions(state, playerId) {
   }
 
   // 4. Hero & Learned Active Skills
-  // 抬盾 (盾兵 or learned)
   if (hasSkill(unit, 'raise_shield') && !unit.raiseShieldUsed) {
     actions.push({
       type: 'skill',
@@ -975,7 +1205,6 @@ function getAvailableActions(state, playerId) {
       enabled: true
     });
   }
-  // 举盾 (after raise_shield breaks)
   if (unit.holdShieldUnlocked && !unit.holdShieldUsed) {
     actions.push({
       type: 'skill',
@@ -986,22 +1215,20 @@ function getAvailableActions(state, playerId) {
       enabled: true
     });
   }
-  // 炸药包 (手雷兵 or learned)
   if (hasSkill(unit, 'c4_pack') && !unit.c4Used) {
     actions.push({
       type: 'skill',
       skillId: 'c4_pack',
       label: '限定技 · 炸药包',
-      desc: '选择炸退自己的方向（自损1血退1格），敌人反方向退1格掉2血',
+      desc: '自己朝选定方向退1格掉1血；其他人(含队友与敌人)反方向退1格，敌2伤、友1伤',
       category: 'skill',
       enabled: true,
       targets: [
-        { dir: -1, label: '自己向左(-1)退，敌向右(+1)退' },
-        { dir: 1, label: '自己向右(+1)退，敌向左(-1)退' }
+        { dir: -1, label: '自己向左(-1)退，其他人向右(+1)退' },
+        { dir: 1, label: '自己向右(+1)退，其他人向左(-1)退' }
       ]
     });
   }
-  // 拔刀 (武士刀兵 or learned)
   if (hasSkill(unit, 'draw_katana') && unit.weapon !== 'katana') {
     actions.push({
       type: 'skill',
@@ -1012,20 +1239,34 @@ function getAvailableActions(state, playerId) {
       enabled: true
     });
   }
-  // 手枪兵 一枪: 上膛 & 开火
   if (hasSkill(unit, 'one_shot')) {
     actions.push({
       type: 'skill',
       skillId: 'pistol_reload',
       label: `上膛 (当前 ${unit.ammo} 层)`,
-      desc: '3层秒杀/破盾，5层最高优抹除1人，7层清场',
+      desc: '3层秒杀/破盾，5层最高优抹除1人，7层抹除除自己外所有人',
       category: 'skill',
       enabled: true
     });
-    if (unit.ammo >= 3 && oppBodies.length > 0) {
+    const allEnemyBodyTargets = [];
+    for (const enemy of aliveEnemies) {
+      for (const { body: ob, index: obIdx } of getAliveBodies(enemy.unit)) {
+        const suffix = enemy.unit.bodies.length > 1 ? `·${ob.label}` : '';
+        allEnemyBodyTargets.push({
+          targetPlayerId: enemy.id,
+          bodyIndex: obIdx,
+          label: `锁定 ${formatPlayerTag(enemy)}(${HERO_MAP[enemy.heroId].name}${suffix})`
+        });
+      }
+    }
+    if (unit.ammo >= 3 && allEnemyBodyTargets.length > 0) {
       const tier = unit.ammo >= 7 ? 7 : unit.ammo >= 5 ? 5 : 3;
       const tierLabel =
-        tier === 7 ? '终极清场 (7层·全抹除)' : tier === 5 ? '抹除一枪 (5层·最高优)' : '致命一枪 (3层·秒杀/破盾)';
+        tier === 7
+          ? '终极清场 (7层·抹除除自己外所有人)'
+          : tier === 5
+          ? '抹除一枪 (5层·最高优)'
+          : '致命一枪 (3层·秒杀/破盾)';
       actions.push({
         type: 'skill',
         skillId: 'pistol_fire',
@@ -1033,39 +1274,57 @@ function getAvailableActions(state, playerId) {
         desc: `消耗全部 ${unit.ammo} 层上膛开火！`,
         category: 'attack',
         enabled: true,
-        targets: oppBodies.map(({ body: ob, index: obIdx }) => ({
-          bodyIndex: obIdx,
-          label: `锁定 ${ob.label}`
-        }))
+        targets: tier === 7 ? [] : allEnemyBodyTargets
       });
     }
   }
-  // 医疗兵 吃药 & 打针
+
+  // 医疗兵 吃药 & 打针 (can target self OR teammate!)
   if (hasSkill(unit, 'take_medicine')) {
-    const body = unit.bodies[0];
-    const penalty = unit.grievousWoundTurns > 0 ? 1 : 0;
-    const healAmt = Math.max(0, 2 - penalty);
+    const healTargets = [];
+    for (const ally of aliveAllies) {
+      const hurtBody = getAliveBodies(ally.unit).find(item => item.body.hp < item.body.maxHp);
+      if (hurtBody) {
+        const penalty = ally.unit.grievousWoundTurns > 0 ? 1 : 0;
+        const amt = Math.max(0, 2 - penalty);
+        healTargets.push({
+          targetPlayerId: ally.id,
+          label: `${ally.id === player.id ? '自己' : formatPlayerTag(ally)} (+${amt}血)`
+        });
+      }
+    }
     actions.push({
       type: 'skill',
       skillId: 'take_medicine',
-      label: `吃药 (+${healAmt}血)`,
-      desc: penalty ? '受【重伤】影响，回血-1' : '为自己回复2点血量',
+      label: '吃药 (+2血)',
+      desc: healTargets.length > 0 ? '为自己或队友回复2血（受重伤时-1）' : '己方全员满血，无需吃药',
       category: 'skill',
-      enabled: body.hp < body.maxHp
+      enabled: healTargets.length > 0,
+      targets: healTargets
     });
   }
   if (hasSkill(unit, 'injection') && !unit.injectionUsed) {
-    const body = unit.bodies[0];
+    const healTargets = [];
+    for (const ally of aliveAllies) {
+      const hurtBody = getAliveBodies(ally.unit).find(item => item.body.hp < item.body.maxHp);
+      if (hurtBody) {
+        healTargets.push({
+          targetPlayerId: ally.id,
+          label: `${ally.id === player.id ? '自己' : formatPlayerTag(ally)} (回满血)`
+        });
+      }
+    }
     actions.push({
       type: 'skill',
       skillId: 'injection',
       label: '限定技 · 打针 (回满血)',
-      desc: '直接回复至满血（受重伤时少回1血）',
+      desc: healTargets.length > 0 ? '使自己或队友直接回满血' : '己方全员满血',
       category: 'skill',
-      enabled: body.hp < body.maxHp
+      enabled: healTargets.length > 0,
+      targets: healTargets
     });
   }
-  // 机枪兵 预热
+
   if (hasSkill(unit, 'spin_up') && !unit.mgHeated) {
     actions.push({
       type: 'skill',
@@ -1076,15 +1335,23 @@ function getAvailableActions(state, playerId) {
       enabled: true
     });
   }
-  // 工程师 造盾 / 造炮台 / 定时炸弹
+
+  // 工程师 造盾 (self OR teammate!) / 炮台 / 定时炸弹 (any alive enemy!)
   if (hasSkill(unit, 'build_shield')) {
+    const shieldTargets = aliveAllies
+      .filter(ally => ally.unit.blockShields < 2)
+      .map(ally => ({
+        targetPlayerId: ally.id,
+        label: `${ally.id === player.id ? '自己' : formatPlayerTag(ally)} (${ally.unit.blockShields}/2)`
+      }));
     actions.push({
       type: 'skill',
       skillId: 'build_shield',
-      label: `造盾 (${unit.blockShields}/2)`,
-      desc: '为自己加1层护盾，抵挡1次伤害，上限2层',
+      label: '造盾 (最多2层)',
+      desc: shieldTargets.length > 0 ? '为自己或队友加1层护盾，抵挡1次伤害' : '己方护盾已满',
       category: 'skill',
-      enabled: unit.blockShields < 2
+      enabled: shieldTargets.length > 0,
+      targets: shieldTargets
     });
   }
   if (hasSkill(unit, 'build_turret')) {
@@ -1097,33 +1364,39 @@ function getAvailableActions(state, playerId) {
       enabled: unit.turrets.length < 3
     });
   }
-  if (hasSkill(unit, 'time_bomb') && !unit.timeBombUsed) {
+  if (hasSkill(unit, 'time_bomb') && !unit.timeBombUsed && aliveEnemies.length > 0) {
     actions.push({
       type: 'skill',
       skillId: 'time_bomb',
       label: '限定技 · 安放定时炸弹',
-      desc: '安放在对手身上，之后随时可免费引爆造成3伤',
+      desc: '安放在一名敌人身上，之后随时可免费引爆造成3伤',
       category: 'skill',
-      enabled: true
+      enabled: true,
+      targets: aliveEnemies.map(e => ({
+        targetPlayerId: e.id,
+        label: `安放在 ${formatPlayerTag(e)}(${HERO_MAP[e.heroId].name})`
+      }))
     });
   }
-  // 学者 学习
+
+  // 学者 学习 (prefers other heroes on the field — enemies AND teammate — then extra catalog)
   if (unit.heroId === 'scholar') {
-    const oppHero = opp ? HERO_MAP[opp.heroId] : null;
-    // Prefer opponent's learnable non-locked skills first, plus extra pool so Scholar always has choices
-    const oppLearnable = oppHero
-      ? LEARNABLE_SKILLS.filter(s => s.heroId === oppHero.id && !unit.learnedSkills.includes(s.id))
-      : [];
+    const fieldHeroIds = new Set(
+      state.players.filter(p => p.id !== player.id && p.heroId).map(p => p.heroId)
+    );
+    const fieldLearnable = LEARNABLE_SKILLS.filter(
+      s => fieldHeroIds.has(s.heroId) && !unit.learnedSkills.includes(s.id)
+    );
     const otherLearnable = LEARNABLE_SKILLS.filter(
-      s => (!oppHero || s.heroId !== oppHero.id) && !unit.learnedSkills.includes(s.id)
+      s => !fieldHeroIds.has(s.heroId) && !unit.learnedSkills.includes(s.id)
     ).slice(0, 6);
-    const candidates = oppLearnable.concat(otherLearnable);
+    const candidates = fieldLearnable.concat(otherLearnable);
     if (candidates.length > 0) {
       actions.push({
         type: 'skill',
         skillId: 'learn_skill',
         label: `学习技能 (已学${unit.learnedSkills.length})`,
-        desc: '永久学习一个非锁定技能（可叠加）',
+        desc: '永久学习场上或图鉴中的一个非锁定技能（可叠加）',
         category: 'skill',
         enabled: true,
         targets: candidates.map(s => ({
@@ -1143,7 +1416,6 @@ function executeAction(state, playerId, payload) {
   if (state.action.activePlayerId !== playerId) return { error: '现在不是你的行动回合' };
 
   const player = state.players.find(p => p.id === playerId);
-  const opp = getOpponent(state, playerId);
   const unit = player.unit;
   const hero = HERO_MAP[unit.heroId];
 
@@ -1161,19 +1433,19 @@ function executeAction(state, playerId, payload) {
     switch (hero.step1Skill) {
       case 'pickup_blade':
         unit.weapon = 'blade';
-        addLog(state, `⚔️ ${player.name} 执行锁定技〔拾刀〕，装备战刀（近战2伤）！`, 'skill');
+        addLog(state, `⚔️ ${formatPlayerTag(player)} 执行锁定技〔拾刀〕，装备战刀（近战2伤）！`, 'skill');
         break;
       case 'pickup_grenade':
         unit.weapon = 'grenade';
-        addLog(state, `💣 ${player.name} 执行锁定技〔手榴弹〕，拾取手雷！`, 'skill');
+        addLog(state, `💣 ${formatPlayerTag(player)} 执行锁定技〔手榴弹〕，拾取手雷！`, 'skill');
         break;
       case 'pickup_gun':
         unit.weapon = unit.heroId === 'pistol' ? 'pistol' : 'gun';
-        addLog(state, `🔫 ${player.name} 执行锁定技〔拾枪〕，装备枪械（远程2伤）！`, 'skill');
+        addLog(state, `🔫 ${formatPlayerTag(player)} 执行锁定技〔拾枪〕，装备枪械（远程2伤）！`, 'skill');
         break;
       case 'pickup_medkit':
         unit.weapon = 'medkit';
-        addLog(state, `🧰 ${player.name} 执行锁定技〔提箱〕，提起医疗箱（近战1伤）！`, 'skill');
+        addLog(state, `🧰 ${formatPlayerTag(player)} 执行锁定技〔提箱〕，提起医疗箱（近战1伤）！`, 'skill');
         break;
       case 'takeoff':
         unit.weapon = 'elbow';
@@ -1181,23 +1453,23 @@ function executeAction(state, playerId, payload) {
         unit.maxZ = BOARD_MAX_Z;
         unit.bodies[0].z = BOARD_MAX_Z;
         unit.bodies[0].isJumping = false;
-        addLog(state, `🚀 ${player.name} 执行锁定技〔起飞〕，升空至 (${unit.bodies[0].x}, z=1)！`, 'skill');
+        addLog(state, `🚀 ${formatPlayerTag(player)} 执行锁定技〔起飞〕，升空至 (${unit.bodies[0].x}, z=1)！`, 'skill');
         break;
       case 'pickup_mg':
         unit.weapon = 'mg';
-        addLog(state, `🔥 ${player.name} 执行锁定技〔拿机枪〕，架起重机枪（需预热）！`, 'skill');
+        addLog(state, `🔥 ${formatPlayerTag(player)} 执行锁定技〔拿机枪〕，架起重机枪（需预热）！`, 'skill');
         break;
       case 'pickup_berserker_gun':
         unit.weapon = 'berserker_gun';
-        addLog(state, `🔫 ${player.name} 执行锁定技〔拾枪〕，装备死士步枪（基础1伤，随损血强化）！`, 'skill');
+        addLog(state, `🔫 ${formatPlayerTag(player)} 执行锁定技〔拾枪〕，装备死士步枪（基础1伤，随损血强化）！`, 'skill');
         break;
       case 'pickup_bow':
         unit.weapon = 'bow';
-        addLog(state, `🏹 ${player.name} 执行锁定技〔拾弓〕，张开星穹神弓！`, 'skill');
+        addLog(state, `🏹 ${formatPlayerTag(player)} 执行锁定技〔拾弓〕，张开星穹神弓！`, 'skill');
         break;
       case 'scorpion_tail':
         unit.weapon = 'scorpion_tail';
-        addLog(state, `🦂 ${player.name} 执行锁定技〔蝎尾〕，亮出剧毒蝎尾！`, 'skill');
+        addLog(state, `🦂 ${formatPlayerTag(player)} 执行锁定技〔蝎尾〕，亮出剧毒蝎尾！`, 'skill');
         break;
       default:
         unit.weapon = 'blade';
@@ -1210,7 +1482,7 @@ function executeAction(state, playerId, payload) {
     return { error: '必须先执行首步锁定技' };
   }
 
-  // Jump action (for non-flying units on ground Z=0)
+  // Jump action (non-flying units on ground Z=0)
   if (payload.type === 'jump') {
     const bodyIndex = payload.bodyIndex || 0;
     const body = unit.bodies[bodyIndex];
@@ -1221,7 +1493,7 @@ function executeAction(state, playerId, payload) {
     body.isJumping = true;
     addLog(
       state,
-      `🦘 ${player.name}（${body.label}）纵身跳起至 (${body.x}, z=1)！（下局猜拳获胜可空中攻击或放技能，失败则落回地面）`,
+      `🦘 ${formatPlayerTag(player)}（${body.label}）纵身跳起至 (${body.x}, z=1)！（下局获胜可空中攻击或放技能，失败则落回地面）`,
       'move'
     );
     setLastEvent(state, 'move', { playerId, bodyIndex, x: body.x, z: body.z });
@@ -1229,7 +1501,7 @@ function executeAction(state, playerId, payload) {
     return concludeAction(state, player, wasJumpingIndices);
   }
 
-  // Land action (fallback for jumping unit to drop back to ground Z=0)
+  // Land action
   if (payload.type === 'land') {
     const bodyIndex = payload.bodyIndex || 0;
     const body = unit.bodies[bodyIndex];
@@ -1237,12 +1509,12 @@ function executeAction(state, playerId, payload) {
     if (body.z === 0) return { error: '已在地面' };
     body.z = 0;
     body.isJumping = false;
-    addLog(state, `⬇️ ${player.name}（${body.label}）主动落回地面 (${body.x}, z=0)。`, 'move');
+    addLog(state, `⬇️ ${formatPlayerTag(player)}（${body.label}）主动落回地面 (${body.x}, z=0)。`, 'move');
     setLastEvent(state, 'move', { playerId, bodyIndex, x: body.x, z: 0 });
     return concludeAction(state, player, wasJumpingIndices);
   }
 
-  // Move action (horizontal X, or vertical Z0 <-> Z1 for true flyers)
+  // Move action
   if (payload.type === 'move' || payload.type === 'move_vertical') {
     const bodyIndex = payload.bodyIndex || 0;
     const body = unit.bodies[bodyIndex];
@@ -1270,8 +1542,8 @@ function executeAction(state, playerId, payload) {
     addLog(
       state,
       isVertical
-        ? `✈️ ${player.name}（${body.label}）飞行调整高度至 (${nx}, z=${nz})。`
-        : `🏃 ${player.name}（${body.label}）水平移动至 (${nx}, z=${nz})。`,
+        ? `✈️ ${formatPlayerTag(player)}（${body.label}）飞行调整高度至 (${nx}, z=${nz})。`
+        : `🏃 ${formatPlayerTag(player)}（${body.label}）水平移动至 (${nx}, z=${nz})。`,
       'move'
     );
     setLastEvent(state, 'move', { playerId, bodyIndex, x: nx, z: nz });
@@ -1285,20 +1557,29 @@ function executeAction(state, playerId, payload) {
     const body = unit.bodies[bodyIndex];
     if (!body || !body.alive) return { error: '无效单位' };
 
+    const targetEnemy = payload.targetPlayerId
+      ? state.players.find(p => p.id === payload.targetPlayerId && p.team !== player.team && isPlayerAlive(p))
+      : getAliveEnemies(state, playerId)[0];
+    if (!targetEnemy) return { error: '目标不存在' };
+
     if (payload.targetType === 'turret') {
-      if (!opp || opp.unit.turrets.length === 0) return { error: '对手没有炮台' };
-      const oppAlive = getAliveBodies(opp.unit);
+      if (targetEnemy.unit.turrets.length === 0) return { error: '目标没有炮台' };
+      const oppAlive = getAliveBodies(targetEnemy.unit);
       const turretPos = oppAlive[0] ? { x: oppAlive[0].body.x, z: 0 } : { x: 0, z: 0 };
       if (!canHitTarget(unit, body, turretPos)) return { error: '炮台不在射程内' };
-      opp.unit.turrets.pop();
+      targetEnemy.unit.turrets.pop();
       consumeWeaponUse(state, player);
-      addLog(state, `💥 ${player.name} 摧毁了 ${opp.name} 的1座炮台！（剩余 ${opp.unit.turrets.length} 座）`, 'attack');
-      setLastEvent(state, 'turret_destroyed', { attackerId: playerId, defenderId: opp.id });
+      addLog(
+        state,
+        `💥 ${formatPlayerTag(player)} 摧毁了 ${formatPlayerTag(targetEnemy)} 的1座炮台！（剩余 ${targetEnemy.unit.turrets.length} 座）`,
+        'attack'
+      );
+      setLastEvent(state, 'turret_destroyed', { attackerId: playerId, defenderId: targetEnemy.id });
       return concludeAction(state, player, wasJumpingIndices);
     }
 
     const targetBodyIndex = payload.targetBodyIndex || 0;
-    const targetBody = opp.unit.bodies[targetBodyIndex];
+    const targetBody = targetEnemy.unit.bodies[targetBodyIndex];
     if (!targetBody || !targetBody.alive) return { error: '目标不存在' };
     if (!canHitTarget(unit, body, targetBody)) return { error: '目标不在攻击距离内' };
 
@@ -1311,14 +1592,15 @@ function executeAction(state, playerId, payload) {
       ? '神射'
       : '普通攻击';
     consumeWeaponUse(state, player);
-    applyDamage(state, playerId, opp.id, targetBodyIndex, dmg, {
+    applyDamage(state, playerId, targetEnemy.id, targetBodyIndex, dmg, {
       source: weaponLabel,
-      canTriggerOnHit: true
+      canTriggerOnHit: true,
+      resumeContext: 'action'
     });
     return concludeAction(state, player, wasJumpingIndices);
   }
 
-  // Throw grenade
+  // Throw grenade (hits ALL enemies for 2 dmg and ALL allies including self & teammate for 1 dmg!)
   if (payload.type === 'throw_grenade') {
     if (unit.weapon !== 'grenade') return { error: '未装备手榴弹' };
     const body = unit.bodies[0];
@@ -1326,18 +1608,34 @@ function executeAction(state, playerId, payload) {
     if (Math.abs(tx - body.x) > 2 || tx < BOARD_MIN_X || tx > BOARD_MAX_X) {
       return { error: '手榴弹投掷距离必须为0~2格' };
     }
-    addLog(state, `💥 ${player.name} 向 X=${tx} 投掷了〔手榴弹〕！（爆炸范围半径1格）`, 'attack');
+    addLog(state, `💥 ${formatPlayerTag(player)} 向 X=${tx} 投掷了〔手榴弹〕！（爆炸半径1格）`, 'attack');
     setLastEvent(state, 'grenade', { attackerId: playerId, tx });
 
-    // Damage enemies in Manhattan blast radius 1 from ground point (tx, 0)
-    for (const { body: ob, index: obIdx } of getAliveBodies(opp.unit)) {
-      if (Math.abs(ob.x - tx) + ob.z <= 1) {
-        applyDamage(state, playerId, opp.id, obIdx, 2, { source: '手榴弹', canTriggerOnHit: true });
+    // Damage enemies first, then friendly fire on allies (teammate + self)
+    for (const enemy of getAliveEnemies(state, playerId)) {
+      if (state.phase !== 'action') break;
+      for (const { body: ob, index: obIdx } of getAliveBodies(enemy.unit)) {
+        if (Math.abs(ob.x - tx) + ob.z <= 1) {
+          applyDamage(state, playerId, enemy.id, obIdx, 2, {
+            source: '手榴弹',
+            canTriggerOnHit: true,
+            resumeContext: 'action'
+          });
+          if (state.phase !== 'action') break;
+        }
       }
     }
-    // Damage self if in Manhattan blast radius 1 from (tx, 0)
-    if (state.phase === 'action' && Math.abs(body.x - tx) + body.z <= 1) {
-      applyDamage(state, playerId, playerId, 0, 1, { source: '手榴弹溅射' });
+    for (const ally of getAliveAllies(state, playerId)) {
+      if (state.phase !== 'action') break;
+      for (const { body: ab, index: abIdx } of getAliveBodies(ally.unit)) {
+        if (Math.abs(ab.x - tx) + ab.z <= 1) {
+          applyDamage(state, playerId, ally.id, abIdx, 1, {
+            source: ally.id === playerId ? '手榴弹溅射' : '手榴弹友军溅射',
+            resumeContext: 'action'
+          });
+          if (state.phase !== 'action') break;
+        }
+      }
     }
     return concludeAction(state, player, wasJumpingIndices);
   }
@@ -1353,7 +1651,7 @@ function executeAction(state, playerId, payload) {
         unit.raiseShieldUsed = true;
         unit.weapon = 'shield';
         unit.shieldHp = 8;
-        addLog(state, `🛡️ ${player.name} 发动限定技〔抬盾〕！获得8血重盾（攻变1）。`, 'skill');
+        addLog(state, `🛡️ ${formatPlayerTag(player)} 发动限定技〔抬盾〕！获得8血重盾（攻变1）。`, 'skill');
         setLastEvent(state, 'skill', { playerId, skillId: sid });
         break;
 
@@ -1361,7 +1659,7 @@ function executeAction(state, playerId, payload) {
         unit.holdShieldUsed = true;
         unit.weapon = 'shield';
         unit.shieldHp = 4;
-        addLog(state, `🛡️ ${player.name} 发动限定技〔举盾〕！获得4血护盾（攻变1）。`, 'skill');
+        addLog(state, `🛡️ ${formatPlayerTag(player)} 发动限定技〔举盾〕！获得4血护盾（攻变1）。`, 'skill');
         setLastEvent(state, 'skill', { playerId, skillId: sid });
         break;
 
@@ -1370,13 +1668,31 @@ function executeAction(state, playerId, payload) {
         unit.c4Used = true;
         const myBody = unit.bodies[0];
         myBody.x = clamp(myBody.x + dir, BOARD_MIN_X, BOARD_MAX_X);
-        addLog(state, `🧨 ${player.name} 引爆限定技〔炸药包〕！自己退至 X=${myBody.x}，敌方被震退！`, 'skill');
-        for (const { body: ob, index: obIdx } of getAliveBodies(opp.unit)) {
-          ob.x = clamp(ob.x - dir, BOARD_MIN_X, BOARD_MAX_X);
-          applyDamage(state, playerId, opp.id, obIdx, 2, { source: '炸药包' });
+        addLog(
+          state,
+          `🧨 ${formatPlayerTag(player)} 引爆限定技〔炸药包〕！自己退至 X=${myBody.x}，其他人被反方向震退！`,
+          'skill'
+        );
+        // Push & damage all enemies (2 dmg), then teammates (1 dmg), then self (1 dmg)
+        for (const enemy of getAliveEnemies(state, playerId)) {
+          for (const { body: ob, index: obIdx } of getAliveBodies(enemy.unit)) {
+            ob.x = clamp(ob.x - dir, BOARD_MIN_X, BOARD_MAX_X);
+            if (state.phase === 'action') {
+              applyDamage(state, playerId, enemy.id, obIdx, 2, { source: '炸药包', resumeContext: 'action' });
+            }
+          }
+        }
+        for (const ally of getAliveAllies(state, playerId)) {
+          if (ally.id === playerId) continue;
+          for (const { body: ab, index: abIdx } of getAliveBodies(ally.unit)) {
+            ab.x = clamp(ab.x - dir, BOARD_MIN_X, BOARD_MAX_X);
+            if (state.phase === 'action') {
+              applyDamage(state, playerId, ally.id, abIdx, 1, { source: '炸药包友军冲击', resumeContext: 'action' });
+            }
+          }
         }
         if (state.phase === 'action') {
-          applyDamage(state, playerId, playerId, 0, 1, { source: '炸药包自损' });
+          applyDamage(state, playerId, playerId, 0, 1, { source: '炸药包自损', resumeContext: 'action' });
         }
         checkSagittariusAscend(state);
         setLastEvent(state, 'explosion', { playerId });
@@ -1386,7 +1702,7 @@ function executeAction(state, playerId, payload) {
       case 'draw_katana':
         unit.weapon = 'katana';
         unit.katanaUses = 3;
-        addLog(state, `⚔️ ${player.name} 发动〔拔刀〕！切换武士刀（4伤，可用3次）！`, 'skill');
+        addLog(state, `⚔️ ${formatPlayerTag(player)} 发动〔拔刀〕！切换武士刀（4伤，可用3次）！`, 'skill');
         setLastEvent(state, 'skill', { playerId, skillId: sid });
         break;
 
@@ -1394,7 +1710,7 @@ function executeAction(state, playerId, payload) {
         unit.ammo += 1;
         addLog(
           state,
-          `🔫 ${player.name} 为〔一枪〕上膛！（当前 ${unit.ammo} 层${unit.ammo >= 7 ? '·终极清场就绪' : unit.ammo >= 5 ? '·抹除就绪' : unit.ammo >= 3 ? '·致命一枪就绪' : ''}）`,
+          `🔫 ${formatPlayerTag(player)} 为〔一枪〕上膛！（当前 ${unit.ammo} 层${unit.ammo >= 7 ? '·终极清场就绪' : unit.ammo >= 5 ? '·抹除就绪' : unit.ammo >= 3 ? '·致命一枪就绪' : ''}）`,
           'skill'
         );
         setLastEvent(state, 'reload', { playerId, ammo: unit.ammo });
@@ -1404,85 +1720,128 @@ function executeAction(state, playerId, payload) {
         const charges = unit.ammo;
         unit.ammo = 0;
         if (charges >= 7) {
-          addLog(state, `🌌 ${player.name} 倾泻 7 层上膛〔终极清场〕！除自己外所有英雄从战场消失！`, 'kill');
-          opp.unit.erased = true;
-          opp.unit.bodies.forEach(b => {
-            b.hp = 0;
-            b.alive = false;
-          });
-          setLastEvent(state, 'erase', { attackerId: playerId, defenderId: opp.id });
+          addLog(
+            state,
+            `🌌 ${formatPlayerTag(player)} 倾泻 7 层上膛〔终极清场〕！除自己外场上所有英雄瞬间消失！`,
+            'kill'
+          );
+          for (const other of state.players) {
+            if (other.id === playerId) continue;
+            other.unit.erased = true;
+            other.unit.bodies.forEach(b => {
+              b.hp = 0;
+              b.alive = false;
+            });
+          }
+          setLastEvent(state, 'erase', { attackerId: playerId });
           checkWinCondition(state);
-        } else if (charges >= 5) {
-          const targetIdx = payload.targetBodyIndex || 0;
-          applyDamage(state, playerId, opp.id, targetIdx, 999, {
-            source: '一枪·5层抹除',
-            isErase: true
-          });
         } else {
+          const targetEnemy = payload.targetPlayerId
+            ? state.players.find(p => p.id === payload.targetPlayerId && p.team !== player.team && isPlayerAlive(p))
+            : getAliveEnemies(state, playerId)[0];
+          if (!targetEnemy) return { error: '目标不存在' };
           const targetIdx = payload.targetBodyIndex || 0;
-          applyDamage(state, playerId, opp.id, targetIdx, 999, {
-            source: '一枪·致命狙击',
-            isOneShot3: true
-          });
+          if (charges >= 5) {
+            applyDamage(state, playerId, targetEnemy.id, targetIdx, 999, {
+              source: '一枪·5层抹除',
+              isErase: true,
+              resumeContext: 'action'
+            });
+          } else {
+            applyDamage(state, playerId, targetEnemy.id, targetIdx, 999, {
+              source: '一枪·致命狙击',
+              isOneShot3: true,
+              resumeContext: 'action'
+            });
+          }
         }
         break;
       }
 
       case 'take_medicine': {
-        const body = unit.bodies[0];
-        const penalty = unit.grievousWoundTurns > 0 ? 1 : 0;
+        const target = payload.targetPlayerId
+          ? state.players.find(p => p.id === payload.targetPlayerId && p.team === player.team && isPlayerAlive(p))
+          : player;
+        if (!target) return { error: '目标不存在' };
+        const hurtBody = getAliveBodies(target.unit).find(item => item.body.hp < item.body.maxHp)?.body || target.unit.bodies[0];
+        const penalty = target.unit.grievousWoundTurns > 0 ? 1 : 0;
         const heal = Math.max(0, 2 - penalty);
-        const before = body.hp;
-        body.hp = roundHalf(Math.min(body.maxHp, body.hp + heal));
+        const before = hurtBody.hp;
+        hurtBody.hp = roundHalf(Math.min(hurtBody.maxHp, hurtBody.hp + heal));
+        const who = target.id === player.id ? '自己' : formatPlayerTag(target);
         addLog(
           state,
-          `💊 ${player.name} 使用〔吃药〕，回复 ${roundHalf(body.hp - before)} 血（当前 ${body.hp}/${body.maxHp}）！`,
+          `💊 ${formatPlayerTag(player)} 对 ${who} 使用〔吃药〕，回复 ${roundHalf(hurtBody.hp - before)} 血（当前 ${hurtBody.hp}/${hurtBody.maxHp}）！`,
           'heal'
         );
-        setLastEvent(state, 'heal', { playerId, amount: roundHalf(body.hp - before) });
+        setLastEvent(state, 'heal', { playerId, targetPlayerId: target.id, amount: roundHalf(hurtBody.hp - before) });
         break;
       }
 
       case 'injection': {
+        const target = payload.targetPlayerId
+          ? state.players.find(p => p.id === payload.targetPlayerId && p.team === player.team && isPlayerAlive(p))
+          : player;
+        if (!target) return { error: '目标不存在' };
         unit.injectionUsed = true;
-        const body = unit.bodies[0];
-        const penalty = unit.grievousWoundTurns > 0 ? 1 : 0;
-        const targetHp = Math.max(body.hp, body.maxHp - penalty);
-        body.hp = roundHalf(targetHp);
+        const hurtBody = getAliveBodies(target.unit).find(item => item.body.hp < item.body.maxHp)?.body || target.unit.bodies[0];
+        const penalty = target.unit.grievousWoundTurns > 0 ? 1 : 0;
+        const targetHp = Math.max(hurtBody.hp, hurtBody.maxHp - penalty);
+        hurtBody.hp = roundHalf(targetHp);
+        const who = target.id === player.id ? '自己' : formatPlayerTag(target);
         addLog(
           state,
-          `💉 ${player.name} 发动限定技〔打针〕，血量回复至 ${body.hp}/${body.maxHp}！`,
+          `💉 ${formatPlayerTag(player)} 对 ${who} 发动限定技〔打针〕，血量回复至 ${hurtBody.hp}/${hurtBody.maxHp}！`,
           'heal'
         );
-        setLastEvent(state, 'heal', { playerId, amount: body.maxHp });
+        setLastEvent(state, 'heal', { playerId, targetPlayerId: target.id, amount: hurtBody.maxHp });
         break;
       }
 
       case 'spin_up':
         unit.mgHeated = true;
-        addLog(state, `🔥 ${player.name} 完成机枪〔预热〕！保持连胜即可倾泻3点伤害火力！`, 'skill');
+        addLog(state, `🔥 ${formatPlayerTag(player)} 完成机枪〔预热〕！保持连胜即可倾泻3点伤害火力！`, 'skill');
         setLastEvent(state, 'skill', { playerId, skillId: sid });
         break;
 
-      case 'build_shield':
-        unit.blockShields = Math.min(2, unit.blockShields + 1);
-        addLog(state, `🛡️ ${player.name} 使用〔造盾〕，当前护盾 ${unit.blockShields}/2 层！`, 'skill');
-        setLastEvent(state, 'skill', { playerId, skillId: sid });
+      case 'build_shield': {
+        const target = payload.targetPlayerId
+          ? state.players.find(p => p.id === payload.targetPlayerId && p.team === player.team && isPlayerAlive(p))
+          : player;
+        if (!target) return { error: '目标不存在' };
+        target.unit.blockShields = Math.min(2, target.unit.blockShields + 1);
+        const who = target.id === player.id ? '自己' : formatPlayerTag(target);
+        addLog(
+          state,
+          `🛡️ ${formatPlayerTag(player)} 为 ${who} 使用〔造盾〕，当前护盾 ${target.unit.blockShields}/2 层！`,
+          'skill'
+        );
+        setLastEvent(state, 'skill', { playerId, targetPlayerId: target.id, skillId: sid });
         break;
+      }
 
       case 'build_turret':
         unit.turretSeq += 1;
         unit.turrets.push({ id: `t${unit.turretSeq}`, hp: 1 });
-        addLog(state, `🔧 ${player.name} 建造了1座〔炮台〕！（当前共 ${unit.turrets.length} 座）`, 'skill');
+        addLog(state, `🔧 ${formatPlayerTag(player)} 建造了1座〔炮台〕！（当前共 ${unit.turrets.length} 座）`, 'skill');
         setLastEvent(state, 'skill', { playerId, skillId: sid });
         break;
 
-      case 'time_bomb':
+      case 'time_bomb': {
+        const targetEnemy = payload.targetPlayerId
+          ? state.players.find(p => p.id === payload.targetPlayerId && p.team !== player.team && isPlayerAlive(p))
+          : getAliveEnemies(state, playerId)[0];
+        if (!targetEnemy) return { error: '目标不存在' };
         unit.timeBombUsed = true;
-        unit.timeBombTargetId = opp.id;
-        addLog(state, `💣 ${player.name} 发动限定技，在 ${opp.name} 身上安放了〔定时炸弹〕！可随时引爆！`, 'skill');
-        setLastEvent(state, 'skill', { playerId, skillId: sid });
+        unit.timeBombTargetId = targetEnemy.id;
+        addLog(
+          state,
+          `💣 ${formatPlayerTag(player)} 发动限定技，在 ${formatPlayerTag(targetEnemy)} 身上安放了〔定时炸弹〕！可随时引爆！`,
+          'skill'
+        );
+        setLastEvent(state, 'skill', { playerId, targetPlayerId: targetEnemy.id, skillId: sid });
         break;
+      }
 
       case 'learn_skill': {
         const learnId = payload.learnId;
@@ -1494,7 +1853,7 @@ function executeAction(state, playerId, payload) {
         if (learnId === 'golden_shield') {
           unit.goldenShieldsLeft += 2;
         }
-        addLog(state, `📖 ${player.name}【学者】发动〔学习〕，永久习得【${spec.name}】！`, 'skill');
+        addLog(state, `📖 ${formatPlayerTag(player)}【学者】发动〔学习〕，永久习得【${spec.name}】！`, 'skill');
         setLastEvent(state, 'skill', { playerId, skillId: sid, learned: learnId });
         break;
       }
@@ -1515,13 +1874,12 @@ function consumeWeaponUse(state, player) {
     unit.katanaUses -= 1;
     if (unit.katanaUses <= 0) {
       unit.weapon = 'gun';
-      addLog(state, `🔄 ${player.name} 的武士刀已斩满3次，自动切回【枪】！`, 'skill');
+      addLog(state, `🔄 ${formatPlayerTag(player)} 的武士刀已斩满3次，自动切回【枪】！`, 'skill');
     }
   }
 }
 
 function concludeAction(state, actingPlayer, landIndices = []) {
-  // Non-flying jumping bodies land back to ground Z=0 after finishing their mid-air action
   if (actingPlayer && actingPlayer.unit && !actingPlayer.unit.canFly && landIndices.length > 0) {
     for (const idx of landIndices) {
       const b = actingPlayer.unit.bodies[idx];
@@ -1529,23 +1887,31 @@ function concludeAction(state, actingPlayer, landIndices = []) {
         b.isJumping = false;
         if (b.z > 0) {
           b.z = 0;
-          addLog(state, `⬇️ ${actingPlayer.name}（${b.label}）完成空中行动，落回地面 (${b.x}, z=0)。`, 'move');
+          addLog(state, `⬇️ ${formatPlayerTag(actingPlayer)}（${b.label}）完成空中行动，落回地面 (${b.x}, z=0)。`, 'move');
         }
       }
     }
   }
-  state.action.remainingActions = 0;
+
+  // Pop the player who just acted from the queue
+  if (state.action.queue.length > 0 && actingPlayer && state.action.queue[0] === actingPlayer.id) {
+    state.action.queue.shift();
+  } else {
+    state.action.queue = state.action.queue.filter(id => id !== (actingPlayer && actingPlayer.id));
+  }
+
   if (state.phase === 'gameover' || state.phase === 'block_duel') {
+    state.action.remainingActions = state.action.queue.length;
     return { ok: true };
   }
-  finishRoundEnd(state);
+
+  advanceActionQueueOrStart(state);
   return { ok: true };
 }
 
 function finishRoundEnd(state) {
   if (state.phase === 'gameover') return;
 
-  // End-of-round venom ticks & grievous wound decay
   for (const p of state.players) {
     if (!isPlayerAlive(p)) continue;
     if (p.unit.grievousWoundTurns > 0) {
@@ -1556,9 +1922,14 @@ function finishRoundEnd(state) {
       const dmg = poisoner && !isPlayerAlive(poisoner) ? 2 : 1;
       const aliveBodies = getAliveBodies(p.unit);
       if (aliveBodies.length > 0) {
-        addLog(state, `☠️ 回合结束，${p.name} 的〔剧毒〕发作！`, 'debuff');
+        addLog(
+          state,
+          `☠️ 回合结束，${formatPlayerTag(p)} 的〔剧毒〕发作（${dmg}点毒伤）！`,
+          'debuff'
+        );
         const res = applyDamage(state, p.unit.poisonedBy, p.id, aliveBodies[0].index, dmg, {
-          source: '剧毒'
+          source: '剧毒',
+          resumeContext: 'round_end'
         });
         if (res.pendingBlockDuel || state.phase === 'gameover') return;
       }
@@ -1568,28 +1939,37 @@ function finishRoundEnd(state) {
   if (checkWinCondition(state)) return;
 
   state.round += 1;
-  state.phase = 'rps';
-  state.action = { activePlayerId: null, remainingActions: 0 };
+  state.phase = getClashPhase(state);
+  state.action = { queue: [], activePlayerId: null, remainingActions: 0 };
   state.rps.choices = {};
+  state.dice.rolls = {};
 }
 
 function getPublicStateForPlayer(state, viewerId) {
+  assignPlayerSlots(state);
   return {
     phase: state.phase,
     mode: state.mode,
+    format: state.format,
+    maxPlayers: state.maxPlayers,
     includeZodiac: state.includeZodiac,
+    hostId: state.hostId,
     round: state.round,
     winnerId: state.winnerId,
+    winnerTeam: state.winnerTeam,
     winReason: state.winReason,
     lastEvent: state.lastEvent,
-    logs: state.logs.slice(-40),
+    logs: state.logs.slice(-50),
     players: state.players.map(p => {
       const isViewer = p.id === viewerId;
       const revealHero = state.phase !== 'draft' || isViewer;
       return {
         id: p.id,
         name: p.name,
+        team: p.team,
+        slot: p.slot,
         isAI: !!p.isAI,
+        alive: isPlayerAlive(p),
         hasPickedHero: !!p.heroId,
         draftOptions: isViewer && state.phase === 'draft' ? p.draftOptions : [],
         heroId: revealHero ? p.heroId : null,
@@ -1601,7 +1981,14 @@ function getPublicStateForPlayer(state, viewerId) {
       submittedPlayerIds: Object.keys(state.rps.choices),
       lastReveal: state.rps.lastReveal
     },
+    dice: {
+      myRoll: state.dice.rolls[viewerId] || null,
+      rolledPlayerIds: Object.keys(state.dice.rolls),
+      rolls: state.dice.rolls,
+      lastReveal: state.dice.lastReveal
+    },
     action: {
+      queue: state.action.queue,
       activePlayerId: state.action.activePlayerId,
       availableActions:
         state.phase === 'action' && state.action.activePlayerId === viewerId
@@ -1611,6 +1998,7 @@ function getPublicStateForPlayer(state, viewerId) {
     blockDuel: state.blockDuel
       ? {
           defenderId: state.blockDuel.defenderId,
+          gamblerId: state.blockDuel.gamblerId,
           attackerId: state.blockDuel.attackerId,
           myChoice: state.blockDuel.choices[viewerId] || null,
           submittedPlayerIds: Object.keys(state.blockDuel.choices),
@@ -1623,12 +2011,16 @@ function getPublicStateForPlayer(state, viewerId) {
 module.exports = {
   RPS_CHOICES,
   createInitialGameState,
+  assignPlayerSlots,
   startDraft,
   selectHero,
   submitRps,
+  submitDiceRoll,
   executeAction,
   executeInstantAction,
   getAvailableActions,
   getPublicStateForPlayer,
-  isPlayerAlive
+  isPlayerAlive,
+  getAliveAllies,
+  getAliveEnemies
 };

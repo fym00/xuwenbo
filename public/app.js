@@ -3,6 +3,8 @@
 
   const RPS_EMOJI = { rock: '✊', scissors: '✌️', paper: '🖐️' };
   const RPS_LABEL = { rock: '石头', scissors: '剪刀', paper: '布' };
+  const DIE_EMOJI = { 1: '⚀', 2: '⚁', 3: '⚂', 4: '⚃', 5: '⚄', 6: '⚅' };
+  const TEAM_LABEL = { blue: '蓝队', red: '红队' };
   const SKILL_TYPE_LABEL = {
     locked: '锁定',
     limited: '限定',
@@ -11,7 +13,7 @@
     gamble: '博弈'
   };
 
-  // Rich multi-tone tactical SVG emblems for all 16 heroes (explicit dimensions so SVG never collapses)
+  // Rich multi-tone tactical SVG emblems for all 16 heroes
   const ICONS = {
     shield:
       '<svg width="32" height="32" viewBox="0 0 32 32" fill="none">' +
@@ -123,7 +125,7 @@
     return `<span class="hero-svg-wrap" style="color:${color || '#fff'}">${ICONS[iconName] || ICONS.bolt}</span>`;
   }
 
-  // Lightweight Web Audio API Synthesizer for tactile battle SFX
+  // Web Audio SFX
   let soundOn = true;
   let audioCtx = null;
   function playTone(freq, dur, type = 'triangle', gainVal = 0.08, delay = 0) {
@@ -147,7 +149,11 @@
   function playSfx(kind) {
     if (!soundOn) return;
     if (kind === 'click') playTone(520, 0.06, 'square', 0.04);
-    else if (kind === 'win') {
+    else if (kind === 'dice') {
+      playTone(300, 0.05, 'square', 0.06, 0);
+      playTone(440, 0.05, 'square', 0.06, 0.06);
+      playTone(620, 0.09, 'triangle', 0.08, 0.12);
+    } else if (kind === 'win') {
       playTone(523, 0.1, 'triangle', 0.09, 0);
       playTone(659, 0.12, 'triangle', 0.09, 0.09);
       playTone(784, 0.22, 'triangle', 0.1, 0.18);
@@ -173,11 +179,11 @@
   let playerId = null;
   let playerToken = null;
   let gameState = null;
+  let selectedFormat = '2v2';
   let selectedActionIdx = null;
   let lastEventSeq = 0;
   let clashTimer = null;
 
-  // DOM refs
   const $ = id => document.getElementById(id);
   const screenHome = $('screen-home');
   const screenWaiting = $('screen-waiting');
@@ -191,7 +197,7 @@
     toastEl.textContent = msg;
     toastEl.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2600);
+    toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2800);
   }
 
   function showScreen(name) {
@@ -257,13 +263,13 @@
 
   function handleStateUpdate(newState) {
     const prevPhase = gameState ? gameState.phase : null;
+    const prevActive = gameState?.action?.activePlayerId;
     gameState = newState;
 
-    if (prevPhase !== gameState.phase || gameState.action?.activePlayerId !== playerId) {
+    if (prevPhase !== gameState.phase || prevActive !== gameState.action?.activePlayerId) {
       selectedActionIdx = null;
     }
 
-    // Trigger event SFX & animations once per eventSeq
     if (gameState.lastEvent && gameState.lastEvent.seq > lastEventSeq) {
       lastEventSeq = gameState.lastEvent.seq;
       handleVisualEvent(gameState.lastEvent);
@@ -289,11 +295,14 @@
       playSfx('win');
     } else if (ev.kind === 'rps_win' || ev.kind === 'rps_tie') {
       playSfx('rps');
-      showClashBanner(ev);
+      showRpsClashBanner(ev);
+    } else if (ev.kind === 'dice_win' || ev.kind === 'dice_tie') {
+      playSfx('dice');
+      showDiceClashBanner(ev);
     }
   }
 
-  function showClashBanner(ev) {
+  function showRpsClashBanner(ev) {
     const me = gameState.players.find(p => p.id === playerId);
     const enemy = gameState.players.find(p => p.id !== playerId);
     if (!me || !enemy || !ev.choices) return;
@@ -315,7 +324,31 @@
     `;
     overlay.classList.remove('hidden');
     clearTimeout(clashTimer);
-    clashTimer = setTimeout(() => overlay.classList.add('hidden'), 1300);
+    clashTimer = setTimeout(() => overlay.classList.add('hidden'), 1350);
+  }
+
+  function showDiceClashBanner(ev) {
+    const me = gameState.players.find(p => p.id === playerId);
+    const resultText = ev.isTie
+      ? '点数相同 · 平局重掷！'
+      : me && ev.winnerTeam === me.team
+      ? `🎉 ${TEAM_LABEL[ev.winnerTeam]}胜出！我方全队行动`
+      : `${TEAM_LABEL[ev.winnerTeam]}点数更大，准备迎战`;
+
+    const overlay = $('clash-overlay');
+    overlay.innerHTML = `
+      <div class="clash-banner">
+        <div class="clash-hands" style="font-size:26px">
+          <span style="color:#38bdf8">蓝队 ${ev.blueTotal}</span>
+          <span style="font-size:16px;color:#94a3b8"> VS </span>
+          <span style="color:#f43f5e">红队 ${ev.redTotal}</span>
+        </div>
+        <div class="clash-result">${resultText}</div>
+      </div>
+    `;
+    overlay.classList.remove('hidden');
+    clearTimeout(clashTimer);
+    clashTimer = setTimeout(() => overlay.classList.add('hidden'), 1500);
   }
 
   function render() {
@@ -325,14 +358,11 @@
       return;
     }
 
-    topbarMeta.textContent = roomCode ? `房间 ${roomCode}` : '';
+    topbarMeta.textContent = roomCode ? `${gameState.format.toUpperCase()} · 房间 ${roomCode}` : '';
 
     if (gameState.phase === 'lobby') {
       showScreen('waiting');
-      $('waiting-code').textContent = roomCode;
-      $('waiting-options').textContent = gameState.includeZodiac
-        ? '卡池：全部 16 名角色（含星座加强版）'
-        : '卡池：12 名标准兵种';
+      renderWaitingRoom();
       return;
     }
 
@@ -344,6 +374,87 @@
 
     showScreen('battle');
     renderBattle();
+  }
+
+  function renderWaitingRoom() {
+    const is2v2 = gameState.format === '2v2';
+    const isHost = gameState.hostId === playerId;
+    const count = gameState.players.length;
+    const maxP = gameState.maxPlayers;
+
+    $('waiting-label').textContent = is2v2
+      ? `2v2 联机房间 · 当前 ${count}/${maxP} 人（可自由换队或补齐AI）`
+      : `1v1 联机房间已创建 · 等待对手加入 (${count}/${maxP})`;
+    $('waiting-code').textContent = roomCode;
+    $('waiting-options').textContent = `${gameState.format.toUpperCase()} · ${
+      gameState.includeZodiac ? '全部 16 名角色（含星座加强版）' : '12 名标准兵种'
+    }`;
+
+    const rosterEl = $('team-roster');
+    const hostCtrlEl = $('waiting-host-controls');
+
+    if (is2v2) {
+      rosterEl.classList.remove('hidden');
+      const me = gameState.players.find(p => p.id === playerId);
+      const bluePlayers = gameState.players.filter(p => p.team === 'blue');
+      const redPlayers = gameState.players.filter(p => p.team === 'red');
+
+      const renderTeamCol = (team, list) => {
+        const rows = [];
+        for (let i = 0; i < 2; i++) {
+          const p = list[i];
+          if (p) {
+            rows.push(`
+              <div class="seat-row">
+                <span><span class="seat-badge">${p.slot}</span> ${p.name}${p.id === playerId ? ' (你)' : ''}</span>
+                <span style="font-size:10px;color:#fbbf24">${p.id === gameState.hostId ? '房主' : p.isAI ? 'AI' : '就绪'}</span>
+              </div>`);
+          } else {
+            rows.push(`<div class="seat-row empty"><span>空位 · 等待好友或 AI</span></div>`);
+          }
+        }
+        const canSwitch = me && me.team !== team && list.length < 2;
+        return `
+          <div class="team-col team-${team}">
+            <div class="team-col-head">
+              <span>${TEAM_LABEL[team]} (${list.length}/2)</span>
+              ${canSwitch ? `<button class="mini-btn btn-switch-team" data-team="${team}">换到此队</button>` : ''}
+            </div>
+            ${rows.join('')}
+          </div>`;
+      };
+
+      rosterEl.innerHTML = renderTeamCol('blue', bluePlayers) + renderTeamCol('red', redPlayers);
+      rosterEl.querySelectorAll('.btn-switch-team').forEach(btn => {
+        btn.onclick = () => {
+          playSfx('click');
+          sendMsg({ type: 'switch_team', team: btn.dataset.team });
+        };
+      });
+
+      hostCtrlEl.classList.remove('hidden');
+      if (isHost) {
+        if (count >= 4) {
+          hostCtrlEl.innerHTML = `<button id="btn-start-2v2" class="btn btn-amber btn-lg">🚀 4人已就位，开始 2v2 选角！</button>`;
+          $('btn-start-2v2').onclick = () => {
+            playSfx('click');
+            sendMsg({ type: 'start_game' });
+          };
+        } else {
+          const emptyCount = 4 - count;
+          hostCtrlEl.innerHTML = `<button id="btn-fill-ai" class="btn btn-cyan btn-lg">🤖 一键补齐 ${emptyCount} 名 AI 并立即开战</button>`;
+          $('btn-fill-ai').onclick = () => {
+            playSfx('click');
+            sendMsg({ type: 'fill_ai_and_start' });
+          };
+        }
+      } else {
+        hostCtrlEl.innerHTML = `<div class="waiting-tip">已就位，等待房主点击开始或补齐 AI…</div>`;
+      }
+    } else {
+      rosterEl.classList.add('hidden');
+      hostCtrlEl.classList.add('hidden');
+    }
   }
 
   function renderHeroCardHtml(hero, opts = {}) {
@@ -387,13 +498,21 @@
 
   function renderDraft() {
     const me = gameState.players.find(p => p.id === playerId);
-    const enemy = gameState.players.find(p => p.id !== playerId);
+    const pickedCount = gameState.players.filter(p => p.hasPickedHero).length;
+    const total = gameState.players.length;
     const statusEl = $('draft-status');
     if (me.heroId) {
-      statusEl.textContent = `你已选定【${HERO_MAP[me.heroId].name}】，正在等待 ${enemy ? enemy.name : '对手'} 完成选角…`;
+      statusEl.textContent = `你已选定【${HERO_MAP[me.heroId].name}】，等待其他玩家选角（${pickedCount}/${total}）…`;
     } else {
-      statusEl.textContent = `从 3 张身份牌中秘密选择 1 张（${enemy?.hasPickedHero ? '对手已选好' : '对手思考中'}）`;
+      statusEl.textContent = `你属于【${TEAM_LABEL[me.team]} ${me.slot}】，请秘密从 3 张身份牌中选择 1 张（已选 ${pickedCount}/${total}）`;
     }
+
+    $('draft-roster').innerHTML = gameState.players
+      .map(
+        p =>
+          `<span class="draft-pill ${p.hasPickedHero ? 'ready' : ''}">[${p.slot}] ${p.name}${p.id === playerId ? '(你)' : ''} ${p.hasPickedHero ? '✓' : '…'}</span>`
+      )
+      .join('');
 
     const grid = $('draft-grid');
     grid.innerHTML = me.draftOptions
@@ -417,37 +536,60 @@
 
   function renderBattle() {
     const me = gameState.players.find(p => p.id === playerId);
-    const enemy = gameState.players.find(p => p.id !== playerId);
-    if (!me || !enemy || !me.unit || !enemy.unit) return;
+    if (!me) return;
 
-    renderHudCard($('hud-me'), me, true);
-    renderHudCard($('hud-enemy'), enemy, false);
+    const bluePlayers = gameState.players.filter(p => p.team === 'blue');
+    const redPlayers = gameState.players.filter(p => p.team === 'red');
+
+    renderTeamHudColumn($('hud-blue'), bluePlayers, 'blue');
+    renderTeamHudColumn($('hud-red'), redPlayers, 'red');
 
     $('round-pill').textContent = `第 ${gameState.round} 局`;
-    const myB = me.unit.bodies.find(b => b.alive) || me.unit.bodies[0];
-    const enB = enemy.unit.bodies.find(b => b.alive) || enemy.unit.bodies[0];
-    const dx = Math.abs(myB.x - enB.x);
-    const dz = Math.abs(myB.z - enB.z);
-    $('dist-pill').textContent = `ΔX ${dx} · ΔZ ${dz}`;
+    if (gameState.format === '1v1') {
+      const enemy = gameState.players.find(p => p.id !== playerId);
+      const myB = me.unit?.bodies.find(b => b.alive) || me.unit?.bodies[0];
+      const enB = enemy?.unit?.bodies.find(b => b.alive) || enemy?.unit?.bodies[0];
+      if (myB && enB) {
+        $('dist-pill').textContent = `ΔX ${Math.abs(myB.x - enB.x)} · ΔZ ${Math.abs(myB.z - enB.z)}`;
+      }
+    } else {
+      const bAlive = bluePlayers.filter(p => p.alive).length;
+      const rAlive = redPlayers.filter(p => p.alive).length;
+      $('dist-pill').textContent = `蓝 ${bAlive} : ${rAlive} 红`;
+    }
 
-    renderBattlefield(me, enemy);
+    renderBattlefield(me);
     renderInstantBar(me);
-    renderCommandDeck(me, enemy);
+    renderCommandDeck(me);
     renderBattleLog();
   }
 
-  function renderHudCard(el, player, isMe) {
+  function renderTeamHudColumn(container, teamPlayers, team) {
+    container.innerHTML = '';
+    for (const player of teamPlayers) {
+      if (!player.unit) continue;
+      const card = document.createElement('div');
+      renderHudCard(card, player, team);
+      container.appendChild(card);
+    }
+  }
+
+  function renderHudCard(el, player, team) {
     const hero = HERO_MAP[player.heroId];
     const unit = player.unit;
+    const isSelf = player.id === playerId;
     const isActive = gameState.phase === 'action' && gameState.action.activePlayerId === player.id;
-    el.className = `hud-card ${isMe ? 'hud-me' : 'hud-enemy'} ${isActive ? 'active-turn' : ''}`;
+    const isBlue = team === 'blue';
+    el.className = `hud-card ${isBlue ? 'hud-me' : 'hud-enemy'} ${isActive ? 'active-turn' : ''} ${
+      !player.alive ? 'dead' : ''
+    } ${isSelf ? 'is-self' : ''}`;
 
     const hpBars = unit.bodies
       .map(b => {
         const pct = Math.max(0, Math.min(100, (b.hp / b.maxHp) * 100));
         return `
           <div class="hp-track">
-            <div class="hp-fill ${isMe ? 'me' : 'enemy'}" style="width:${pct}%"></div>
+            <div class="hp-fill ${isBlue ? 'me' : 'enemy'}" style="width:${pct}%"></div>
             <div class="hp-text">${unit.bodies.length > 1 ? b.label + ' ' : ''}${b.hp}/${b.maxHp}</div>
           </div>`;
       })
@@ -477,25 +619,32 @@
       twin_strike: unit.merged ? '聚合(2)' : '双子(1)',
       grenade: '手榴弹'
     };
-    chips.push(`<span class="chip">${weaponLabelMap[unit.weapon] || unit.weapon}</span>`);
-    if (unit.bodies.some(b => b.alive && b.isJumping)) chips.push(`<span class="chip chip-warn">🦘滞空跳跃</span>`);
-    else if (unit.canFly && unit.bodies.some(b => b.alive && b.z > 0)) chips.push(`<span class="chip chip-good">✈️飞行中</span>`);
-    if (unit.winStreak > 1) chips.push(`<span class="chip chip-warn">🔥${unit.winStreak}连胜</span>`);
-    if (unit.ammo > 0) chips.push(`<span class="chip chip-warn">🔫上膛${unit.ammo}</span>`);
-    if (unit.blockShields > 0) chips.push(`<span class="chip chip-good">🛡️护盾×${unit.blockShields}</span>`);
-    if (unit.turrets.length > 0) chips.push(`<span class="chip chip-warn">🔧炮台×${unit.turrets.length}</span>`);
-    if (unit.goldenShieldActive) chips.push(`<span class="chip chip-gold">✨金盾生效中</span>`);
-    if (unit.goldenShieldsLeft > 0) chips.push(`<span class="chip chip-gold">金盾余${unit.goldenShieldsLeft}</span>`);
-    if (unit.poisonedBy) chips.push(`<span class="chip chip-danger">☠️剧毒</span>`);
-    if (unit.grievousWoundTurns > 0) chips.push(`<span class="chip chip-danger">🩸重伤(${unit.grievousWoundTurns})</span>`);
-    if (unit.timeBombTargetId) chips.push(`<span class="chip chip-warn">💣炸弹待引爆</span>`);
-    if (unit.learnedSkills.length > 0) chips.push(`<span class="chip chip-good">📖已学${unit.learnedSkills.length}技</span>`);
+    if (!player.alive) {
+      chips.push(`<span class="chip chip-danger">☠️已阵亡</span>`);
+    } else {
+      chips.push(`<span class="chip">${weaponLabelMap[unit.weapon] || unit.weapon}</span>`);
+      if (unit.bodies.some(b => b.alive && b.isJumping)) chips.push(`<span class="chip chip-warn">🦘滞空跳跃</span>`);
+      else if (unit.canFly && unit.bodies.some(b => b.alive && b.z > 0)) chips.push(`<span class="chip chip-good">✈️飞行中</span>`);
+      if (unit.winStreak > 1) chips.push(`<span class="chip chip-warn">🔥${unit.winStreak}连胜</span>`);
+      if (unit.ammo > 0) chips.push(`<span class="chip chip-warn">🔫上膛${unit.ammo}</span>`);
+      if (unit.blockShields > 0) chips.push(`<span class="chip chip-good">🛡️护盾×${unit.blockShields}</span>`);
+      if (unit.turrets.length > 0) chips.push(`<span class="chip chip-warn">🔧炮台×${unit.turrets.length}</span>`);
+      if (unit.goldenShieldActive) chips.push(`<span class="chip chip-gold">✨金盾生效中</span>`);
+      if (unit.goldenShieldsLeft > 0) chips.push(`<span class="chip chip-gold">金盾余${unit.goldenShieldsLeft}</span>`);
+      if (unit.poisonedBy) chips.push(`<span class="chip chip-danger">☠️剧毒</span>`);
+      if (unit.grievousWoundTurns > 0) chips.push(`<span class="chip chip-danger">🩸重伤(${unit.grievousWoundTurns})</span>`);
+      if (unit.timeBombTargetId) chips.push(`<span class="chip chip-warn">💣炸弹待引爆</span>`);
+      if (unit.learnedSkills.length > 0) chips.push(`<span class="chip chip-good">📖已学${unit.learnedSkills.length}技</span>`);
+    }
+
+    const me = gameState.players.find(p => p.id === playerId);
+    const relation = isSelf ? ' (你)' : me && player.team === me.team ? ' (队友)' : '';
 
     el.innerHTML = `
       <div class="hud-top">
         <div class="hud-icon" style="border:1px solid ${hero.color}">${getIconSvg(hero.icon, hero.color)}</div>
         <div class="hud-names">
-          <div class="hud-player-name">${player.name}${isMe ? ' (你)' : ''}</div>
+          <div class="hud-player-name"><span class="slot-tag ${team}">${player.slot}</span> ${player.name}${relation}</div>
           <div class="hud-hero-name">${hero.name}</div>
         </div>
       </div>
@@ -506,11 +655,10 @@
     el.onclick = () => openUnitModal(player);
   }
 
-  function renderBattlefield(me, enemy) {
+  function renderBattlefield(me) {
     const bf = $('battlefield');
     const hintEl = $('arena-hint');
 
-    // Determine clickable cell highlights if player selected a move or grenade action
     const avail = gameState.action.availableActions || [];
     const selAction = selectedActionIdx !== null ? avail[selectedActionIdx] : null;
     const moveCells = new Map();
@@ -523,7 +671,7 @@
       hintEl.textContent = '点击橙色高亮格投掷手榴弹';
       selAction.targets.forEach(t => grenadeCells.add(t.x));
     } else {
-      hintEl.textContent = '点击双方头像可查看技能';
+      hintEl.textContent = '点击任意头像可查看技能详情';
     }
 
     let html = '';
@@ -544,26 +692,36 @@
           .join(' ');
 
         let tokensHtml = '';
-        for (const p of [me, enemy]) {
-          const isMe = p.id === playerId;
+        for (const p of gameState.players) {
+          if (!p.unit || !p.alive) continue;
+          const isBlue = p.team === 'blue';
+          const isSelf = p.id === playerId;
           const hero = HERO_MAP[p.heroId];
           const shielded = p.unit.shieldHp > 0 || p.unit.blockShields > 0 || p.unit.goldenShieldActive;
-          p.unit.bodies.forEach((b, idx) => {
+          p.unit.bodies.forEach(b => {
             if (b.alive && b.x === x && b.z === z) {
-              const tag = p.unit.bodies.length > 1 ? b.id : '';
+              const slotBadge =
+                gameState.format === '2v2'
+                  ? p.unit.bodies.length > 1
+                    ? `${p.slot}${b.id}`
+                    : p.slot
+                  : p.unit.bodies.length > 1
+                  ? b.id
+                  : '';
               tokensHtml += `
-                <div class="unit-token ${isMe ? 'me' : 'enemy'} ${shielded ? 'shielded' : ''}" title="${p.name} · ${b.label} (${b.hp}/${b.maxHp})">
-                  ${tag ? `<span class="token-tag">${tag}</span>` : ''}
+                <div class="unit-token ${isBlue ? 'me' : 'enemy'} ${shielded ? 'shielded' : ''} ${
+                isSelf ? 'is-self' : ''
+              } ${b.isJumping ? 'jumping' : ''}" title="[${p.slot}] ${p.name} · ${b.label} (${b.hp}/${b.maxHp})">
+                  ${slotBadge ? `<span class="token-tag">${slotBadge}</span>` : ''}
                   ${getIconSvg(hero.icon, '#fff')}
                   <span class="token-hp">${b.hp}</span>
                 </div>`;
             }
           });
-          // Turret indicator on ground at first alive body
           if (z === 0 && p.unit.turrets.length > 0) {
             const firstB = p.unit.bodies.find(b => b.alive);
             if (firstB && firstB.x === x) {
-              tokensHtml += `<span class="turret-dot" title="自动炮台">🔫${p.unit.turrets.length}</span>`;
+              tokensHtml += `<span class="turret-dot" title="${p.slot} 自动炮台">🔫${p.unit.turrets.length}</span>`;
             }
           }
         }
@@ -573,7 +731,6 @@
       html += '</div>';
     }
 
-    // X-axis labels
     html += '<div class="bf-x-axis"><div></div>';
     for (let x = BOARD_MIN_X; x <= BOARD_MAX_X; x++) {
       html += `<div class="bf-x-tick ${x === 0 ? 'zero' : ''}">${x}</div>`;
@@ -582,7 +739,6 @@
 
     bf.innerHTML = html;
 
-    // Direct grid clicks for move & grenade
     bf.querySelectorAll('.highlight-move').forEach(cell => {
       cell.addEventListener('click', () => {
         playSfx('click');
@@ -614,12 +770,26 @@
   function renderInstantBar(me) {
     const bar = $('instant-bar');
     const btns = [];
-    if (gameState.phase === 'rps' || gameState.phase === 'action') {
+    const allowedPhase = gameState.phase === 'rps' || gameState.phase === 'dice' || gameState.phase === 'action';
+
+    if (allowedPhase && me.alive && me.unit) {
       if (me.unit.timeBombTargetId) {
-        btns.push(`<button class="btn btn-crimson" id="btn-inst-bomb" style="padding:7px 12px;font-size:12px">💣 立即引爆定时炸弹 (3伤)</button>`);
+        const target = gameState.players.find(p => p.id === me.unit.timeBombTargetId);
+        const tLabel = target ? `[${target.slot}]${target.name}` : '目标';
+        btns.push(
+          `<button class="btn btn-crimson" data-inst="detonate_bomb" style="padding:7px 12px;font-size:12px">💣 引爆定时炸弹 (${tLabel} · 3伤)</button>`
+        );
       }
-      if (me.unit.goldenShieldsLeft > 0 && !me.unit.goldenShieldActive) {
-        btns.push(`<button class="btn btn-amber" id="btn-inst-gshield" style="padding:7px 12px;font-size:12px">✨ 随时激活金盾 (余${me.unit.goldenShieldsLeft})</button>`);
+      if (me.unit.goldenShieldsLeft > 0) {
+        const aliveAllies = gameState.players.filter(
+          p => p.team === me.team && p.alive && p.unit && !p.unit.goldenShieldActive
+        );
+        for (const ally of aliveAllies) {
+          const who = ally.id === me.id ? '自己' : `队友[${ally.slot}]${ally.name}`;
+          btns.push(
+            `<button class="btn btn-amber" data-inst="activate_golden_shield" data-tid="${ally.id}" style="padding:7px 12px;font-size:12px">✨ 给${who}套金盾 (余${me.unit.goldenShieldsLeft})</button>`
+          );
+        }
       }
     }
 
@@ -630,19 +800,25 @@
 
     bar.classList.remove('hidden');
     bar.innerHTML = `<span class="instant-label">⚡ 随时免费触发：</span>${btns.join('')}`;
-    const b1 = $('btn-inst-bomb');
-    if (b1) b1.onclick = () => { playSfx('click'); sendMsg({ type: 'instant', actionType: 'detonate_bomb' }); };
-    const b2 = $('btn-inst-gshield');
-    if (b2) b2.onclick = () => { playSfx('click'); sendMsg({ type: 'instant', actionType: 'activate_golden_shield' }); };
+    bar.querySelectorAll('button[data-inst]').forEach(btn => {
+      btn.onclick = () => {
+        playSfx('click');
+        sendMsg({
+          type: 'instant',
+          actionType: btn.dataset.inst,
+          targetPlayerId: btn.dataset.tid || undefined
+        });
+      };
+    });
   }
 
-  function renderCommandDeck(me, enemy) {
+  function renderCommandDeck(me) {
     const deck = $('command-deck');
 
     // GAMEOVER
     if (gameState.phase === 'gameover') {
-      const iWon = gameState.winnerId === playerId;
-      const isDraw = gameState.winnerId === 'draw';
+      const isDraw = gameState.winnerTeam === 'draw' || gameState.winnerId === 'draw';
+      const iWon = !isDraw && (gameState.winnerTeam === me.team || gameState.winnerId === playerId);
       deck.innerHTML = `
         <div class="victory-panel">
           <div class="victory-title">${isDraw ? '⚖️ 旗鼓相当 · 平局' : iWon ? '🏆 战术胜利！' : '💀 遗憾落败'}</div>
@@ -653,38 +829,127 @@
           </div>
         </div>
       `;
-      $('btn-rematch').onclick = () => { playSfx('click'); sendMsg({ type: 'rematch' }); };
+      $('btn-rematch').onclick = () => {
+        playSfx('click');
+        sendMsg({ type: 'rematch' });
+      };
       $('btn-back-home').onclick = leaveToHome;
       return;
     }
 
-    // BLOCK DUEL (盾兵濒死博弈)
+    // BLOCK DUEL (盾兵本人或替队友濒死博弈)
     if (gameState.phase === 'block_duel' && gameState.blockDuel) {
       const duel = gameState.blockDuel;
       const defender = gameState.players.find(p => p.id === duel.defenderId);
+      const gambler = gameState.players.find(p => p.id === duel.gamblerId);
+      const attacker = gameState.players.find(p => p.id === duel.attackerId);
+      const isParticipant = playerId === duel.gamblerId || playerId === duel.attackerId;
       const myChoice = duel.myChoice;
-      const enemySubmitted = duel.submittedPlayerIds.some(id => id !== playerId);
+
+      const titleDesc =
+        gambler.id === defender.id
+          ? `[${defender.slot}]${defender.name} 与 [${attacker.slot}]${attacker.name} 生死猜拳！赢则变 1 血生还，输则阵亡`
+          : `🛡️ [${gambler.slot}]${gambler.name} 替濒死队友 [${defender.slot}]${defender.name} 与 [${attacker.slot}]${attacker.name} 生死猜拳！`;
+
       deck.innerHTML = `
         <div class="block-duel-box">
           <div class="deck-head">
             <div>
               <div class="deck-title" style="color:#fda4af">⚔️ 濒死〔格挡〕生死猜拳！</div>
-              <div class="deck-sub">${defender.name} 赢则变 1 血生还，输则直接阵亡（${enemySubmitted ? '对手已出拳' : '等待对手出拳'}）</div>
+              <div class="deck-sub">${titleDesc}</div>
             </div>
           </div>
-          ${renderRpsButtonsHtml(myChoice)}
+          ${
+            isParticipant
+              ? renderRpsButtonsHtml(myChoice)
+              : `<div class="deck-sub" style="padding:8px 0;color:#fde68a">⏳ 正在观战生死猜拳对决（${duel.submittedPlayerIds.length}/2 已出拳）…</div>`
+          }
         </div>
       `;
-      bindRpsButtons();
+      if (isParticipant) bindRpsButtons();
       return;
     }
 
-    // RPS PHASE
+    // 2v2 DICE ROLL PHASE
+    if (gameState.phase === 'dice') {
+      const dice = gameState.dice;
+      const bluePlayers = gameState.players.filter(p => p.team === 'blue');
+      const redPlayers = gameState.players.filter(p => p.team === 'red');
+
+      const calcVisibleTotal = list =>
+        list.reduce((sum, p) => sum + (p.alive && dice.rolls[p.id] ? dice.rolls[p.id] : 0), 0);
+
+      const renderDiceCol = (team, list) => {
+        const total = calcVisibleTotal(list);
+        const rows = list
+          .map(p => {
+            const val = dice.rolls[p.id];
+            const face = !p.alive
+              ? '<span class="die-face">☠️ 阵亡</span>'
+              : val
+              ? `<span class="die-face rolled">${DIE_EMOJI[val] || '🎲'} ${val}点</span>`
+              : '<span class="die-face">待掷…</span>';
+            return `<div class="dice-player-row"><span>[${p.slot}] ${p.name}${p.id === playerId ? '(你)' : ''}</span>${face}</div>`;
+          })
+          .join('');
+        return `
+          <div class="dice-team-box ${team}">
+            <div class="dice-team-head">
+              <span style="color:${team === 'blue' ? '#38bdf8' : '#fda4af'}">${TEAM_LABEL[team]}</span>
+              <span class="dice-total">${total} 点</span>
+            </div>
+            ${rows}
+          </div>`;
+      };
+
+      const last = dice.lastReveal;
+      const tieTip = last && last.isTie ? `上把 ${last.blueTotal}:${last.redTotal} 平局！请重新掷骰子` : '两队存活成员各掷1枚骰子，总点数更大的一队全员获得行动权';
+
+      let actionButtonHtml = '';
+      if (!me.alive) {
+        actionButtonHtml = `<div class="deck-sub" style="text-align:center;padding:8px">☠️ 你已阵亡，正在观战队友掷骰…</div>`;
+      } else if (dice.myRoll) {
+        actionButtonHtml = `<button class="btn btn-outline dice-roll-btn" disabled>已掷出 ${DIE_EMOJI[dice.myRoll] || '🎲'} ${dice.myRoll} 点，等待其他玩家…</button>`;
+      } else {
+        actionButtonHtml = `<button id="btn-roll-dice" class="btn btn-amber dice-roll-btn">🎲 掷出我的骰子 (1~6点)</button>`;
+      }
+
+      deck.innerHTML = `
+        <div class="deck-head">
+          <div>
+            <div class="deck-title">🎲 2v2 团队掷骰 · 争夺行动回合</div>
+            <div class="deck-sub">${tieTip}</div>
+          </div>
+        </div>
+        <div class="dice-board">
+          ${renderDiceCol('blue', bluePlayers)}
+          <div class="dice-vs-badge">VS</div>
+          ${renderDiceCol('red', redPlayers)}
+        </div>
+        ${actionButtonHtml}
+      `;
+
+      const rollBtn = $('btn-roll-dice');
+      if (rollBtn) {
+        rollBtn.onclick = () => {
+          playSfx('dice');
+          sendMsg({ type: 'roll_dice' });
+        };
+      }
+      return;
+    }
+
+    // 1v1 RPS PHASE
     if (gameState.phase === 'rps') {
       const myChoice = gameState.rps.myChoice;
       const enemySubmitted = gameState.rps.submittedPlayerIds.some(id => id !== playerId);
       const last = gameState.rps.lastReveal;
-      const lastText = last && last.isTie ? '上把平局！请重新出拳' : enemySubmitted ? '对手已锁拳，等你出拳！' : '赢家获得 1 次行动点，输家无法行动';
+      const lastText =
+        last && last.isTie
+          ? '上把平局！请重新出拳'
+          : enemySubmitted
+          ? '对手已锁拳，等你出拳！'
+          : '赢家获得 1 次行动点，输家无法行动';
 
       deck.innerHTML = `
         <div class="deck-head">
@@ -701,12 +966,26 @@
 
     // ACTION PHASE
     if (gameState.phase === 'action') {
+      const queue = gameState.action.queue || [];
+      const queueHtml =
+        gameState.format === '2v2' && queue.length > 0
+          ? `<div class="queue-strip"><span>本轮行动顺序：</span>${queue
+              .map((pid, i) => {
+                const p = gameState.players.find(pl => pl.id === pid);
+                return `<span class="queue-chip ${i === 0 ? 'now' : ''}">[${p?.slot}] ${p?.name}${i === 0 ? '·行动中' : ''}</span>`;
+              })
+              .join('<span>→</span>')}</div>`
+          : '';
+
       if (gameState.action.activePlayerId !== playerId) {
+        const actor = gameState.players.find(p => p.id === gameState.action.activePlayerId);
+        const isAllyTurn = actor && actor.team === me.team;
         deck.innerHTML = `
           <div class="deck-head">
             <div>
-              <div class="deck-title">⏳ 对手行动回合</div>
-              <div class="deck-sub">${enemy.name} 赢得了本局猜拳，正在选择战术行动…</div>
+              <div class="deck-title">${isAllyTurn ? '🤝 队友行动回合' : '⏳ 敌方行动回合'}</div>
+              <div class="deck-sub">${actor ? `[${actor.slot}] ${actor.name}` : '其他玩家'} 正在选择战术行动…</div>
+              ${queueHtml}
             </div>
           </div>
         `;
@@ -744,12 +1023,13 @@
         }
       }
 
-      const isJumpingNow = me.unit.bodies.some(b => b.alive && b.isJumping);
+      const isJumpingNow = me.unit && me.unit.bodies.some(b => b.alive && b.isJumping);
       deck.innerHTML = `
         <div class="deck-head">
           <div>
             <div class="deck-title" style="color:var(--amber)">${isJumpingNow ? '🦘 滞空跳跃回合（可攻击或释放技能）' : '⚡ 你的行动回合（请选择 1 项行动）'}</div>
-            <div class="deck-sub">${isJumpingNow ? '猜拳获胜！可打对面一次或放一次技能，行动结束后落回地面 Z0' : '执行后进入下一局猜拳'}</div>
+            <div class="deck-sub">${isJumpingNow ? '拼点获胜！可打对面一次或放一次技能，行动结束后落回地面 Z0' : '请选择 1 项行动执行'}</div>
+            ${queueHtml}
           </div>
         </div>
         <div class="action-grid">${cardsHtml}</div>
@@ -763,33 +1043,29 @@
           if (!act || !act.enabled) return;
           playSfx('click');
 
-          // Execute directly if no targets needed or only 1 obvious target for non-move/non-grenade/non-learn
           if (!act.targets || act.targets.length === 0) {
             sendMsg({ type: 'action', payload: { type: act.type, skillId: act.skillId, bodyIndex: act.bodyIndex } });
             selectedActionIdx = null;
             return;
           }
-          if (act.targets.length === 1 && act.type === 'attack') {
+          // Auto-execute single-target non-move/non-grenade/non-learn/non-c4 actions
+          if (
+            act.targets.length === 1 &&
+            act.type !== 'move' &&
+            act.type !== 'throw_grenade' &&
+            act.skillId !== 'learn_skill' &&
+            act.skillId !== 'c4_pack'
+          ) {
             const t = act.targets[0];
             sendMsg({
               type: 'action',
               payload: {
-                type: 'attack',
+                type: act.type,
+                skillId: act.skillId,
                 bodyIndex: act.bodyIndex,
                 targetType: t.targetType,
+                targetPlayerId: t.targetPlayerId,
                 targetBodyIndex: t.bodyIndex
-              }
-            });
-            selectedActionIdx = null;
-            return;
-          }
-          if (act.targets.length === 1 && act.skillId === 'pistol_fire') {
-            sendMsg({
-              type: 'action',
-              payload: {
-                type: 'skill',
-                skillId: 'pistol_fire',
-                targetBodyIndex: act.targets[0].bodyIndex
               }
             });
             selectedActionIdx = null;
@@ -811,7 +1087,13 @@
           } else if (act.type === 'attack') {
             sendMsg({
               type: 'action',
-              payload: { type: 'attack', bodyIndex: act.bodyIndex, targetType: t.targetType, targetBodyIndex: t.bodyIndex }
+              payload: {
+                type: 'attack',
+                bodyIndex: act.bodyIndex,
+                targetType: t.targetType,
+                targetPlayerId: t.targetPlayerId,
+                targetBodyIndex: t.bodyIndex
+              }
             });
           } else if (act.type === 'throw_grenade') {
             sendMsg({ type: 'action', payload: { type: 'throw_grenade', x: t.x } });
@@ -822,6 +1104,7 @@
                 type: 'skill',
                 skillId: act.skillId,
                 dir: t.dir,
+                targetPlayerId: t.targetPlayerId,
                 targetBodyIndex: t.bodyIndex,
                 learnId: t.learnId
               }
@@ -876,14 +1159,13 @@
   function openCodexModal() {
     const rulesHtml = `
       <div class="codex-rules">
-        <strong>《兵杀》核心规则速览</strong>
+        <strong>《兵杀》核心规则速览（支持 1v1 & 2v2）</strong>
         <ul>
-          <li><strong>三选一选角</strong>：每人随机抽取3张身份牌，秘密选定1张出战。</li>
-          <li><strong>石头剪刀布抢行动点</strong>：每局双方同时出拳，赢家获1次行动，输家无法行动，平局重猜（不中断连胜）。</li>
-          <li><strong>一维X轴 + Z轴两层制空</strong>：战场范围 X∈[-6, +6]、高度仅两层 Z∈{0, 1}（Z0 地面 / Z1 空中）。普通角色从 (0,0) 出发，手雷兵/射手座后撤2格（-2/+2），天蝎座开局直接在 (0,1)。</li>
-          <li><strong>跳跃 vs 飞行</strong>：地面角色获胜后可选择<strong>跳跃</strong>（跳至 Z1 滞空），下局猜拳<strong>获胜</strong>即可在空中攻击对面一次或放一次技能（随后落回地面），<strong>失败</strong>则直接落回地面；真正具备飞行能力的角色（空袭兵起飞、天蝎座、飞升后的射手座）可持续滞空，猜拳失败不会坠落。</li>
-          <li><strong>攻距与高度</strong>：常规近战（刀/拳/医疗箱/武士刀/双子）需 ΔX≤1 且同高度（ΔZ=0）；空袭兵肘击为距离1（ΔX+ΔZ≤1）；天蝎座蝎尾可跨1格高度向下蛰刺（ΔX≤1, ΔZ≤1）；枪械远程（ΔX≤5）与神弓/手枪（全图）无视高度。</li>
-          <li><strong>基础伤害与高优先级</strong>：拾枪/拾刀基础伤害为2；工程师炮台每局猜拳后高优自动攻击；手枪兵5层/7层上膛「抹除」为最高优先级，无视一切护盾、金甲与格挡。</li>
+          <li><strong>三选一选角</strong>：每人随机抽取 3 张身份牌，秘密选定 1 张出战。</li>
+          <li><strong>行动权争夺</strong>：1v1 采用<strong>石头剪刀布</strong>；2v2 采用<strong>两队掷骰子比大小</strong>（各存活队员掷 1~6 点，总点数更大的一队全员按序行动，平局重掷）。</li>
+          <li><strong>2v2 队友联动与友伤</strong>：医疗兵吃药/打针、工程师造盾、金牛座金盾均可给队友使用；盾兵可替濒死队友与击杀者进行〔格挡〕生死猜拳；手雷兵手榴弹/炸药包会误伤范围内队友 1 血；天蝎座阵亡后敌方剧毒伤害提升至每回合 -2；手枪兵 7 层上膛直接抹除除自己外所有人。</li>
+          <li><strong>一维X轴 + Z轴两层制空</strong>：X∈[-6, +6]、高度 Z∈{0, 1}。普通角色在 (0,0)，手雷兵/射手座在己方后撤2格（蓝 -2 / 红 +2），天蝎座开局在 (0,1)。</li>
+          <li><strong>跳跃 vs 飞行</strong>：地面角色获胜后可选择<strong>跳跃</strong>（跳至 Z1），下局获胜即可在空中打对面一次或放一次技能（随后落地），失败则落回地面；真正具备飞行能力的角色（空袭兵起飞、天蝎座、飞升后的射手座）可持续滞空。</li>
         </ul>
       </div>
       <div class="codex-grid">
@@ -898,9 +1180,11 @@
     const learnMap = window.BINGSHA_HEROES.LEARNABLE_MAP || {};
     const learned = player.unit.learnedSkills || [];
     const extra = learned.length
-      ? `<div class="codex-rules"><strong>学者已习得技能：</strong> ${learned.map(id => (learnMap[id] ? `〔${learnMap[id].name}〕` : id)).join('、')}</div>`
+      ? `<div class="codex-rules"><strong>学者已习得技能：</strong> ${learned
+          .map(id => (learnMap[id] ? `〔${learnMap[id].name}〕` : id))
+          .join('、')}</div>`
       : '';
-    openModal(`${player.name} — ${hero.name}`, renderHeroCardHtml(hero) + extra);
+    openModal(`[${player.slot}] ${player.name} — ${hero.name}`, renderHeroCardHtml(hero) + extra);
   }
 
   function leaveToHome() {
@@ -919,7 +1203,27 @@
     render();
   }
 
-  // Event bindings
+  function updateFormatButtons() {
+    $('fmt-2v2').classList.toggle('active', selectedFormat === '2v2');
+    $('fmt-1v1').classList.toggle('active', selectedFormat === '1v1');
+    $('lbl-create-pvp').textContent =
+      selectedFormat === '2v2' ? '🛡️ 创建 2v2 联机房间（支持换队/AI补位）' : '⚔️ 创建 1v1 双人联机房间';
+    $('lbl-create-ai').textContent =
+      selectedFormat === '2v2' ? '🤖 单人 AI 练习（2v2 · 1真人+3AI）' : '🤖 单人 AI 练习（1v1 单挑）';
+  }
+
+  $('fmt-2v2').onclick = () => {
+    playSfx('click');
+    selectedFormat = '2v2';
+    updateFormatButtons();
+  };
+  $('fmt-1v1').onclick = () => {
+    playSfx('click');
+    selectedFormat = '1v1';
+    updateFormatButtons();
+  };
+  updateFormatButtons();
+
   const nameInput = $('input-name');
   try {
     nameInput.value = localStorage.getItem('bingsha_name') || '';
@@ -934,21 +1238,21 @@
     playSfx('click');
     const name = nameInput.value.trim() || '蓝方指挥官';
     const includeZodiac = $('chk-zodiac').checked;
-    sendMsg({ type: 'create_room', mode: 'pvp', name, includeZodiac });
+    sendMsg({ type: 'create_room', mode: 'pvp', format: selectedFormat, name, includeZodiac });
   };
 
   $('btn-create-ai').onclick = () => {
     playSfx('click');
     const name = nameInput.value.trim() || '指挥官';
     const includeZodiac = $('chk-zodiac').checked;
-    sendMsg({ type: 'create_room', mode: 'ai', name, includeZodiac });
+    sendMsg({ type: 'create_room', mode: 'ai', format: selectedFormat, name, includeZodiac });
   };
 
   $('btn-join-pvp').onclick = () => {
     playSfx('click');
     const code = $('input-room').value.trim().toUpperCase();
     if (code.length < 4) return showToast('请输入 4 位房间号');
-    const name = nameInput.value.trim() || '红方指挥官';
+    const name = nameInput.value.trim() || '联机玩家';
     sendMsg({ type: 'join_room', roomCode: code, name });
   };
 
@@ -956,7 +1260,7 @@
     const url = `${location.origin}/?room=${roomCode}`;
     try {
       await navigator.clipboard.writeText(url);
-      showToast('已复制邀请链接，发给好友即可开战！');
+      showToast('已复制邀请链接，发给好友即可加入！');
     } catch (e) {
       showToast(`邀请链接：${url}`);
     }
@@ -973,7 +1277,10 @@
 
   $('btn-leave-waiting').onclick = leaveToHome;
   $('btn-exit-battle').onclick = leaveToHome;
-  $('btn-codex').onclick = () => { playSfx('click'); openCodexModal(); };
+  $('btn-codex').onclick = () => {
+    playSfx('click');
+    openCodexModal();
+  };
   $('modal-close').onclick = () => $('modal-backdrop').classList.add('hidden');
   $('modal-backdrop').onclick = e => {
     if (e.target === $('modal-backdrop')) $('modal-backdrop').classList.add('hidden');
@@ -984,12 +1291,11 @@
     if (soundOn) playSfx('click');
   };
 
-  // Auto-fill invite room link or restore session
   const params = new URLSearchParams(location.search);
   const inviteRoom = params.get('room');
   if (inviteRoom) {
     $('input-room').value = inviteRoom.toUpperCase();
-    showToast(`已填入邀请房间号 ${inviteRoom.toUpperCase()}，点击「加入对战」即可开始！`);
+    showToast(`已填入邀请房间号 ${inviteRoom.toUpperCase()}，点击「加入对战」即可进入！`);
   } else {
     try {
       const saved = JSON.parse(sessionStorage.getItem('bingsha_session') || 'null');

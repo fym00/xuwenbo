@@ -2,9 +2,13 @@ const {
   RPS_CHOICES,
   selectHero,
   submitRps,
+  submitDiceRoll,
   executeAction,
   executeInstantAction,
-  getAvailableActions
+  getAvailableActions,
+  isPlayerAlive,
+  getAliveAllies,
+  getAliveEnemies
 } = require('./engine');
 const { HERO_MAP } = require('./heroes');
 
@@ -15,7 +19,6 @@ function pickRandom(arr) {
 function aiChooseDraft(state, aiId) {
   const ai = state.players.find(p => p.id === aiId);
   if (!ai || ai.heroId || !ai.draftOptions.length) return false;
-  // Slightly prefer zodiac or fun tactical heroes
   const zodiac = ai.draftOptions.find(id => HERO_MAP[id]?.tier === 'zodiac');
   const chosen = zodiac && Math.random() < 0.65 ? zodiac : pickRandom(ai.draftOptions);
   selectHero(state, aiId, chosen);
@@ -27,31 +30,50 @@ function aiChooseRps(state, aiId) {
   return submitRps(state, aiId, choice);
 }
 
+function aiChooseDice(state, aiId) {
+  return submitDiceRoll(state, aiId);
+}
+
 function aiMaybeInstant(state, aiId) {
   const ai = state.players.find(p => p.id === aiId);
-  if (!ai || !ai.unit) return;
-  const opp = state.players.find(p => p.id !== aiId);
+  if (!ai || !isPlayerAlive(ai)) return;
 
-  // Detonate time bomb if opponent is at <= 3 HP or random tactical moment
-  if (ai.unit.timeBombTargetId && opp && opp.unit) {
-    const oppHp = opp.unit.bodies.find(b => b.alive)?.hp || 0;
-    if (oppHp <= 3 || Math.random() < 0.35) {
-      executeInstantAction(state, aiId, 'detonate_bomb');
+  // Detonate time bomb if target is at <= 3 HP or random tactical moment
+  if (ai.unit.timeBombTargetId) {
+    const target = state.players.find(p => p.id === ai.unit.timeBombTargetId);
+    if (target && isPlayerAlive(target)) {
+      const targetHp = target.unit.bodies.find(b => b.alive)?.hp || 0;
+      if (targetHp <= 3 || Math.random() < 0.35) {
+        executeInstantAction(state, aiId, 'detonate_bomb');
+      }
     }
   }
 
-  // Taurus activates golden shield proactively
-  if (ai.unit.goldenShieldsLeft > 0 && !ai.unit.goldenShieldActive && state.phase === 'rps') {
-    if (Math.random() < 0.55) {
-      executeInstantAction(state, aiId, 'activate_golden_shield');
+  // Taurus activates golden shield proactively on self or injured ally
+  if (
+    ai.unit.goldenShieldsLeft > 0 &&
+    (state.phase === 'rps' || state.phase === 'dice') &&
+    Math.random() < 0.55
+  ) {
+    const allies = getAliveAllies(state, aiId).filter(a => !a.unit.goldenShieldActive);
+    if (allies.length > 0) {
+      // Prioritize lowest-HP ally
+      allies.sort((a, b) => {
+        const aHp = a.unit.bodies.find(x => x.alive)?.hp ?? 99;
+        const bHp = b.unit.bodies.find(x => x.alive)?.hp ?? 99;
+        return aHp - bHp;
+      });
+      executeInstantAction(state, aiId, 'activate_golden_shield', allies[0].id);
     }
   }
 }
 
 function aiChooseAction(state, aiId) {
   const ai = state.players.find(p => p.id === aiId);
-  const opp = state.players.find(p => p.id !== aiId);
-  if (!ai || !opp) return false;
+  if (!ai || !isPlayerAlive(ai)) return false;
+
+  const aliveEnemies = getAliveEnemies(state, aiId);
+  if (aliveEnemies.length === 0) return false;
 
   const actions = getAvailableActions(state, aiId).filter(a => a.enabled);
   if (actions.length === 0) return false;
@@ -65,28 +87,65 @@ function aiChooseAction(state, aiId) {
 
   const unit = ai.unit;
   const myBody = unit.bodies.find(b => b.alive);
-  const oppBody = opp.unit.bodies.find(b => b.alive);
+  // Pick closest enemy body as primary reference
+  let opp = aliveEnemies[0];
+  let oppBody = opp.unit.bodies.find(b => b.alive);
+  let bestDist = 999;
+  for (const e of aliveEnemies) {
+    for (const eb of e.unit.bodies) {
+      if (!eb.alive) continue;
+      const d = Math.abs(myBody.x - eb.x) + Math.abs(myBody.z - eb.z);
+      if (d < bestDist) {
+        bestDist = d;
+        opp = e;
+        oppBody = eb;
+      }
+    }
+  }
 
   // 2. Pistol lethal fire if ready
   const pistolFire = actions.find(a => a.type === 'skill' && a.skillId === 'pistol_fire');
-  if (pistolFire && (unit.ammo >= 5 || (unit.ammo >= 3 && Math.random() < 0.7))) {
+  if (pistolFire && (unit.ammo >= 7 || unit.ammo >= 5 || (unit.ammo >= 3 && Math.random() < 0.7))) {
+    const t = pistolFire.targets && pistolFire.targets[0];
     executeAction(state, aiId, {
       type: 'skill',
       skillId: 'pistol_fire',
-      targetBodyIndex: pistolFire.targets[0].bodyIndex
+      targetPlayerId: t ? t.targetPlayerId : undefined,
+      targetBodyIndex: t ? t.bodyIndex : 0
     });
     return true;
   }
 
-  // 3. Heal when low HP
+  // 3. Heal when self or ally is low HP
   const injection = actions.find(a => a.type === 'skill' && a.skillId === 'injection');
-  if (injection && myBody.hp <= 3) {
-    executeAction(state, aiId, { type: 'skill', skillId: 'injection' });
-    return true;
+  if (injection && injection.targets && injection.targets.length > 0) {
+    const hurtAlly = injection.targets.find(t => {
+      const p = state.players.find(pl => pl.id === t.targetPlayerId);
+      const b = p?.unit?.bodies.find(x => x.alive);
+      return b && b.hp <= 3;
+    });
+    if (hurtAlly) {
+      executeAction(state, aiId, {
+        type: 'skill',
+        skillId: 'injection',
+        targetPlayerId: hurtAlly.targetPlayerId
+      });
+      return true;
+    }
   }
   const medicine = actions.find(a => a.type === 'skill' && a.skillId === 'take_medicine');
-  if (medicine && myBody.hp <= myBody.maxHp - 2 && Math.random() < 0.6) {
-    executeAction(state, aiId, { type: 'skill', skillId: 'take_medicine' });
+  if (medicine && medicine.targets && medicine.targets.length > 0 && Math.random() < 0.65) {
+    // Pick most injured ally
+    const sorted = medicine.targets.slice().sort((a, b) => {
+      const pa = state.players.find(pl => pl.id === a.targetPlayerId)?.unit?.bodies.find(x => x.alive);
+      const pb = state.players.find(pl => pl.id === b.targetPlayerId)?.unit?.bodies.find(x => x.alive);
+      return (pa ? pa.hp : 99) - (pb ? pb.hp : 99);
+    });
+    executeAction(state, aiId, {
+      type: 'skill',
+      skillId: 'take_medicine',
+      targetPlayerId: sorted[0].targetPlayerId
+    });
     return true;
   }
 
@@ -98,7 +157,9 @@ function aiChooseAction(state, aiId) {
   }
 
   // 5. Raise/hold shield
-  const raiseShield = actions.find(a => a.type === 'skill' && (a.skillId === 'raise_shield' || a.skillId === 'hold_shield'));
+  const raiseShield = actions.find(
+    a => a.type === 'skill' && (a.skillId === 'raise_shield' || a.skillId === 'hold_shield')
+  );
   if (raiseShield && myBody.hp <= 5) {
     executeAction(state, aiId, { type: 'skill', skillId: raiseShield.skillId });
     return true;
@@ -111,10 +172,14 @@ function aiChooseAction(state, aiId) {
     return true;
   }
 
-  // 7. Engineer turret / bomb / shield
+  // 7. Engineer time bomb / turret / shield
   const timeBomb = actions.find(a => a.type === 'skill' && a.skillId === 'time_bomb');
-  if (timeBomb && Math.random() < 0.5) {
-    executeAction(state, aiId, { type: 'skill', skillId: 'time_bomb' });
+  if (timeBomb && timeBomb.targets && timeBomb.targets.length > 0 && Math.random() < 0.5) {
+    executeAction(state, aiId, {
+      type: 'skill',
+      skillId: 'time_bomb',
+      targetPlayerId: pickRandom(timeBomb.targets).targetPlayerId
+    });
     return true;
   }
   const buildTurret = actions.find(a => a.type === 'skill' && a.skillId === 'build_turret');
@@ -123,8 +188,12 @@ function aiChooseAction(state, aiId) {
     return true;
   }
   const buildShield = actions.find(a => a.type === 'skill' && a.skillId === 'build_shield');
-  if (buildShield && unit.blockShields === 0 && Math.random() < 0.6) {
-    executeAction(state, aiId, { type: 'skill', skillId: 'build_shield' });
+  if (buildShield && buildShield.targets && buildShield.targets.length > 0 && Math.random() < 0.55) {
+    executeAction(state, aiId, {
+      type: 'skill',
+      skillId: 'build_shield',
+      targetPlayerId: buildShield.targets[0].targetPlayerId
+    });
     return true;
   }
 
@@ -146,19 +215,36 @@ function aiChooseAction(state, aiId) {
     return true;
   }
 
-  // 10. Grenade throw if can hit opponent without hitting self (or even if hitting opponent)
+  // 10. Grenade throw (score hits on enemies minus friendly fire on allies)
   const grenade = actions.find(a => a.type === 'throw_grenade');
-  if (grenade && oppBody) {
-    const goodThrows = grenade.targets.filter(t => Math.abs(t.x - oppBody.x) + oppBody.z <= 1);
-    if (goodThrows.length > 0) {
-      const safeThrows = goodThrows.filter(t => Math.abs(t.x - myBody.x) + myBody.z > 1);
-      const best = safeThrows[0] || goodThrows[0];
-      executeAction(state, aiId, { type: 'throw_grenade', x: best.x });
+  if (grenade) {
+    const aliveAllies = getAliveAllies(state, aiId);
+    let bestTarget = null;
+    let bestScore = 0;
+    for (const t of grenade.targets) {
+      let score = 0;
+      for (const e of aliveEnemies) {
+        for (const eb of e.unit.bodies) {
+          if (eb.alive && Math.abs(eb.x - t.x) + eb.z <= 1) score += 2;
+        }
+      }
+      for (const a of aliveAllies) {
+        for (const ab of a.unit.bodies) {
+          if (ab.alive && Math.abs(ab.x - t.x) + ab.z <= 1) score -= 1;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestTarget = t;
+      }
+    }
+    if (bestTarget) {
+      executeAction(state, aiId, { type: 'throw_grenade', x: bestTarget.x });
       return true;
     }
   }
 
-  // 11. Sagittarius kiting if close (horizontal retreat or jump/fly to Z1)
+  // 11. Sagittarius kiting if close
   if (unit.heroId === 'sagittarius' && oppBody && Math.abs(myBody.x - oppBody.x) <= 2 && Math.random() < 0.45) {
     const upAct = actions.find(a => a.type === 'move_vertical' || a.type === 'jump');
     if (myBody.z === 0 && upAct) {
@@ -179,18 +265,24 @@ function aiChooseAction(state, aiId) {
   const attacks = actions.filter(a => a.type === 'attack');
   if (attacks.length > 0) {
     const atk = pickRandom(attacks);
-    // Prefer destroying turrets if enemy has >= 2 turrets
     const turretTarget = atk.targets.find(t => t.targetType === 'turret');
-    if (turretTarget && opp.unit.turrets.length >= 2 && Math.random() < 0.5) {
-      executeAction(state, aiId, { type: 'attack', bodyIndex: atk.bodyIndex, targetType: 'turret' });
+    if (turretTarget && Math.random() < 0.35) {
+      executeAction(state, aiId, {
+        type: 'attack',
+        bodyIndex: atk.bodyIndex,
+        targetType: 'turret',
+        targetPlayerId: turretTarget.targetPlayerId
+      });
       return true;
     }
-    const bodyTarget = atk.targets.find(t => t.targetType === 'body') || atk.targets[0];
+    const bodyTargets = atk.targets.filter(t => t.targetType === 'body');
+    const chosen = bodyTargets.length > 0 ? pickRandom(bodyTargets) : atk.targets[0];
     executeAction(state, aiId, {
       type: 'attack',
       bodyIndex: atk.bodyIndex,
-      targetType: bodyTarget.targetType,
-      targetBodyIndex: bodyTarget.bodyIndex
+      targetType: chosen.targetType,
+      targetPlayerId: chosen.targetPlayerId,
+      targetBodyIndex: chosen.bodyIndex
     });
     return true;
   }
@@ -202,7 +294,7 @@ function aiChooseAction(state, aiId) {
     return true;
   }
 
-  // 14. Move toward opponent horizontally
+  // 14. Move toward closest opponent horizontally
   const moveAct = actions.find(a => a.type === 'move');
   if (moveAct && oppBody) {
     const closest = moveAct.targets.reduce((best, t) => {
@@ -238,6 +330,7 @@ function aiChooseAction(state, aiId) {
 module.exports = {
   aiChooseDraft,
   aiChooseRps,
+  aiChooseDice,
   aiMaybeInstant,
   aiChooseAction
 };

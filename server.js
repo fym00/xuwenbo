@@ -5,14 +5,23 @@ const express = require('express');
 const { WebSocketServer } = require('ws');
 const {
   createInitialGameState,
+  assignPlayerSlots,
   startDraft,
   selectHero,
   submitRps,
+  submitDiceRoll,
   executeAction,
   executeInstantAction,
-  getPublicStateForPlayer
+  getPublicStateForPlayer,
+  isPlayerAlive
 } = require('./src/engine');
-const { aiChooseDraft, aiChooseRps, aiMaybeInstant, aiChooseAction } = require('./src/ai');
+const {
+  aiChooseDraft,
+  aiChooseRps,
+  aiChooseDice,
+  aiMaybeInstant,
+  aiChooseAction
+} = require('./src/ai');
 
 const app = express();
 const server = http.createServer(app);
@@ -26,7 +35,7 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', rooms: rooms.size });
 });
 
-const rooms = new Map(); // code -> { code, state, sockets: Map<playerId, ws>, tokens: Map<token, playerId>, updatedAt }
+const rooms = new Map(); // code -> { code, state, sockets: Map<playerId, ws>, tokens: Map<token, playerId>, nextPlayerNum, updatedAt, aiTimer }
 
 function genRoomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -59,42 +68,101 @@ function broadcastRoom(room) {
   }
 }
 
+function pickBalancedTeam(state) {
+  const cap = state.format === '2v2' ? 2 : 1;
+  const blueCount = state.players.filter(p => p.team === 'blue').length;
+  const redCount = state.players.filter(p => p.team === 'red').length;
+  if (blueCount < cap && blueCount <= redCount) return 'blue';
+  if (redCount < cap) return 'red';
+  return 'blue';
+}
+
+function fillRemainingWithAi(room) {
+  const state = room.state;
+  const capPerTeam = state.format === '2v2' ? 2 : 1;
+  let aiIndex = 1;
+  for (const team of ['blue', 'red']) {
+    while (state.players.filter(p => p.team === team).length < capPerTeam) {
+      room.nextPlayerNum += 1;
+      const pid = `p${room.nextPlayerNum}`;
+      const teamLabel = team === 'blue' ? '蓝方AI' : '红方AI';
+      state.players.push({
+        id: pid,
+        name: state.format === '2v2' ? `${teamLabel}${aiIndex}` : '战术AI',
+        team,
+        slot: null,
+        isAI: true,
+        draftOptions: [],
+        heroId: null,
+        unit: null
+      });
+      aiIndex += 1;
+    }
+  }
+  assignPlayerSlots(state);
+}
+
+function findNextPendingAi(state) {
+  if (state.phase === 'gameover' || state.phase === 'lobby') return null;
+
+  if (state.phase === 'draft') {
+    const p = state.players.find(pl => pl.isAI && !pl.heroId);
+    return p ? { player: p, kind: 'draft', delay: 450 } : null;
+  }
+  if (state.phase === 'rps') {
+    const p = state.players.find(pl => pl.isAI && isPlayerAlive(pl) && !state.rps.choices[pl.id]);
+    return p ? { player: p, kind: 'rps', delay: 380 } : null;
+  }
+  if (state.phase === 'dice') {
+    const p = state.players.find(pl => pl.isAI && isPlayerAlive(pl) && !state.dice.rolls[pl.id]);
+    return p ? { player: p, kind: 'dice', delay: 420 } : null;
+  }
+  if (state.phase === 'block_duel' && state.blockDuel) {
+    const participants = [state.blockDuel.gamblerId, state.blockDuel.attackerId];
+    for (const pid of participants) {
+      const p = state.players.find(pl => pl.id === pid && pl.isAI);
+      if (p && !state.blockDuel.choices[p.id]) {
+        return { player: p, kind: 'block_duel', delay: 450 };
+      }
+    }
+    return null;
+  }
+  if (state.phase === 'action' && state.action.activePlayerId) {
+    const p = state.players.find(pl => pl.id === state.action.activePlayerId && pl.isAI);
+    return p ? { player: p, kind: 'action', delay: 800 } : null;
+  }
+  return null;
+}
+
 function scheduleAiTurn(room) {
   if (room.aiTimer) clearTimeout(room.aiTimer);
-  const state = room.state;
-  const aiPlayer = state.players.find(p => p.isAI);
-  if (!aiPlayer || state.phase === 'gameover' || state.phase === 'lobby') return;
+  const task = findNextPendingAi(room.state);
+  if (!task) return;
 
-  const needsDraft = state.phase === 'draft' && !aiPlayer.heroId;
-  const needsRps = state.phase === 'rps' && !state.rps.choices[aiPlayer.id];
-  const needsBlockRps =
-    state.phase === 'block_duel' &&
-    state.blockDuel &&
-    (state.blockDuel.defenderId === aiPlayer.id || state.blockDuel.attackerId === aiPlayer.id) &&
-    !state.blockDuel.choices[aiPlayer.id];
-  const needsAction = state.phase === 'action' && state.action.activePlayerId === aiPlayer.id;
-
-  if (!needsDraft && !needsRps && !needsBlockRps && !needsAction) return;
-
-  const delay = needsAction ? 850 : needsDraft ? 500 : 400;
   room.aiTimer = setTimeout(() => {
     room.aiTimer = null;
-    if (state.phase === 'draft' && !aiPlayer.heroId) {
-      aiChooseDraft(state, aiPlayer.id);
-    } else if (state.phase === 'rps' && !state.rps.choices[aiPlayer.id]) {
-      aiMaybeInstant(state, aiPlayer.id);
-      if (state.phase === 'rps') aiChooseRps(state, aiPlayer.id);
-    } else if (state.phase === 'block_duel' && state.blockDuel && !state.blockDuel.choices[aiPlayer.id]) {
-      aiChooseRps(state, aiPlayer.id);
-    } else if (state.phase === 'action' && state.action.activePlayerId === aiPlayer.id) {
-      aiMaybeInstant(state, aiPlayer.id);
-      if (state.phase === 'action' && state.action.activePlayerId === aiPlayer.id) {
-        aiChooseAction(state, aiPlayer.id);
+    const state = room.state;
+    const aiId = task.player.id;
+
+    if (task.kind === 'draft' && state.phase === 'draft' && !task.player.heroId) {
+      aiChooseDraft(state, aiId);
+    } else if (task.kind === 'rps' && state.phase === 'rps' && !state.rps.choices[aiId]) {
+      aiMaybeInstant(state, aiId);
+      if (state.phase === 'rps') aiChooseRps(state, aiId);
+    } else if (task.kind === 'dice' && state.phase === 'dice' && !state.dice.rolls[aiId]) {
+      aiMaybeInstant(state, aiId);
+      if (state.phase === 'dice') aiChooseDice(state, aiId);
+    } else if (task.kind === 'block_duel' && state.phase === 'block_duel' && state.blockDuel && !state.blockDuel.choices[aiId]) {
+      aiChooseRps(state, aiId);
+    } else if (task.kind === 'action' && state.phase === 'action' && state.action.activePlayerId === aiId) {
+      aiMaybeInstant(state, aiId);
+      if (state.phase === 'action' && state.action.activePlayerId === aiId) {
+        aiChooseAction(state, aiId);
       }
     }
     broadcastRoom(room);
     scheduleAiTurn(room);
-  }, delay);
+  }, task.delay);
 }
 
 wss.on('connection', ws => {
@@ -118,14 +186,18 @@ wss.on('connection', ws => {
       const name = String(msg.name || '指挥官1号').trim().slice(0, 12) || '指挥官1号';
       const includeZodiac = msg.includeZodiac !== false;
       const mode = msg.mode === 'ai' ? 'ai' : 'pvp';
+      const format = msg.format === '2v2' ? '2v2' : '1v1';
       const code = genRoomCode();
-      const state = createInitialGameState({ includeZodiac, mode });
+      const state = createInitialGameState({ includeZodiac, mode, format });
       const playerId = 'p1';
       const token = genToken();
+      state.hostId = playerId;
 
       state.players.push({
         id: playerId,
         name,
+        team: 'blue',
+        slot: 'B1',
         isAI: false,
         draftOptions: [],
         heroId: null,
@@ -137,19 +209,13 @@ wss.on('connection', ws => {
         state,
         sockets: new Map([[playerId, ws]]),
         tokens: new Map([[token, playerId]]),
+        nextPlayerNum: 1,
         updatedAt: Date.now(),
         aiTimer: null
       };
 
       if (mode === 'ai') {
-        state.players.push({
-          id: 'p2',
-          name: '战术AI',
-          isAI: true,
-          draftOptions: [],
-          heroId: null,
-          unit: null
-        });
+        fillRemainingWithAi(room);
         startDraft(state);
       }
 
@@ -181,27 +247,45 @@ wss.on('connection', ws => {
         return;
       }
 
-      if (room.state.players.length >= 2) {
-        return sendJson(ws, { type: 'error', message: '该房间已满（当前为双人对战）' });
+      if (room.state.phase !== 'lobby') {
+        return sendJson(ws, { type: 'error', message: '该房间对局已经开始' });
       }
 
-      const name = String(msg.name || '指挥官2号').trim().slice(0, 12) || '指挥官2号';
-      const playerId = 'p2';
+      if (room.state.players.length >= room.state.maxPlayers) {
+        return sendJson(
+          ws,
+          { type: 'error', message: `该房间已满（当前为 ${room.state.format} 模式，最多 ${room.state.maxPlayers} 人）` }
+        );
+      }
+
+      room.nextPlayerNum += 1;
+      const playerId = `p${room.nextPlayerNum}`;
+      const team = pickBalancedTeam(room.state);
+      const defaultName = `指挥官${room.nextPlayerNum}号`;
+      const name = String(msg.name || defaultName).trim().slice(0, 12) || defaultName;
       const token = genToken();
+
       room.state.players.push({
         id: playerId,
         name,
+        team,
+        slot: null,
         isAI: false,
         draftOptions: [],
         heroId: null,
         unit: null
       });
+      assignPlayerSlots(room.state);
       room.sockets.set(playerId, ws);
       room.tokens.set(token, playerId);
       currentRoom = room;
       currentPlayerId = playerId;
 
-      startDraft(room.state);
+      // 1v1 auto-starts when 2nd player joins; 2v2 stays in lobby so players can swap teams and host clicks start
+      if (room.state.format === '1v1' && room.state.players.length === 2) {
+        startDraft(room.state);
+      }
+
       sendJson(ws, { type: 'joined', roomCode: code, playerId, token });
       broadcastRoom(room);
       return;
@@ -214,14 +298,56 @@ wss.on('connection', ws => {
     const state = currentRoom.state;
     let result = null;
 
-    if (msg.type === 'select_hero') {
+    if (msg.type === 'switch_team') {
+      if (state.phase !== 'lobby') {
+        result = { error: '只能在等待大厅中切换队伍' };
+      } else {
+        const targetTeam = msg.team === 'red' ? 'red' : 'blue';
+        const cap = state.format === '2v2' ? 2 : 1;
+        const me = state.players.find(p => p.id === currentPlayerId);
+        if (!me) {
+          result = { error: '玩家不存在' };
+        } else if (me.team === targetTeam) {
+          result = { ok: true };
+        } else if (state.players.filter(p => p.team === targetTeam).length >= cap) {
+          result = { error: `${targetTeam === 'blue' ? '蓝队' : '红队'}席位已满` };
+        } else {
+          me.team = targetTeam;
+          assignPlayerSlots(state);
+          result = { ok: true };
+        }
+      }
+    } else if (msg.type === 'fill_ai_and_start') {
+      if (state.phase !== 'lobby') {
+        result = { error: '对局已开始' };
+      } else if (state.hostId !== currentPlayerId) {
+        result = { error: '只有房主可以开始游戏或补齐 AI' };
+      } else {
+        fillRemainingWithAi(currentRoom);
+        startDraft(state);
+        result = { ok: true };
+      }
+    } else if (msg.type === 'start_game') {
+      if (state.phase !== 'lobby') {
+        result = { error: '对局已开始' };
+      } else if (state.hostId !== currentPlayerId) {
+        result = { error: '只有房主可以开始游戏' };
+      } else if (state.players.length < state.maxPlayers) {
+        result = { error: `人数不足（当前 ${state.players.length}/${state.maxPlayers} 人），可等待好友或点击「补齐AI并开战」` };
+      } else {
+        startDraft(state);
+        result = { ok: true };
+      }
+    } else if (msg.type === 'select_hero') {
       result = selectHero(state, currentPlayerId, msg.heroId);
     } else if (msg.type === 'rps') {
       result = submitRps(state, currentPlayerId, msg.choice);
+    } else if (msg.type === 'roll_dice') {
+      result = submitDiceRoll(state, currentPlayerId);
     } else if (msg.type === 'action') {
       result = executeAction(state, currentPlayerId, msg.payload || {});
     } else if (msg.type === 'instant') {
-      result = executeInstantAction(state, currentPlayerId, msg.actionType);
+      result = executeInstantAction(state, currentPlayerId, msg.actionType, msg.targetPlayerId);
     } else if (msg.type === 'rematch') {
       if (state.phase === 'gameover') {
         startDraft(state);
@@ -253,7 +379,7 @@ wss.on('connection', ws => {
   });
 });
 
-// Keep-alive heartbeat (Cloud Run WebSocket stability) and idle room cleanup
+// Keep-alive heartbeat and idle room cleanup
 const interval = setInterval(() => {
   wss.clients.forEach(ws => {
     if (ws.isAlive === false) return ws.terminate();

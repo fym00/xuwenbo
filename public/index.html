@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>兵杀 · 战术博弈 H5</title>
-  <link rel="stylesheet" href="/style.css?v=3" />
+  <title>兵杀 · 战术博弈 H5（1v1 / 2v2）</title>
+  <link rel="stylesheet" href="/style.css?v=5" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -12,7 +12,7 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-badge">兵杀</span>
-        <span class="brand-sub">TACTICAL RPS</span>
+        <span class="brand-sub">1v1 · 2v2 TACTICAL</span>
       </div>
       <div class="topbar-meta" id="topbar-meta"></div>
       <div class="topbar-actions">
@@ -27,10 +27,10 @@
     <!-- SCREEN 1: HOME / LOBBY -->
     <main id="screen-home" class="screen screen-home">
       <section class="hero-banner">
-        <div class="banner-tag">1D 纵深 × Z轴制空 × 石头剪刀布</div>
+        <div class="banner-tag">1v1 猜拳对决 × 2v2 四人骰子组队战</div>
         <h1 class="banner-title">兵 杀</h1>
         <p class="banner-desc">
-          三选一身份暗牌出战，以猜拳争夺行动点，在 X 轴进退与 Z 轴制空中用 16 名特色兵种与星座英雄决出胜负。
+          三选一身份暗牌出战，在 X 轴纵深与 Z0/Z1 跳跃制空中操控 16 名兵种与星座英雄。支持 1v1 双人猜拳与 2v2 四人掷骰组队开黑！
         </p>
       </section>
 
@@ -38,6 +38,20 @@
         <div class="form-row">
           <label class="field-label" for="input-name">指挥官代号</label>
           <input id="input-name" class="text-input" type="text" maxlength="12" placeholder="输入昵称（如：老王）" />
+        </div>
+
+        <div class="form-row">
+          <label class="field-label">对战模式</label>
+          <div class="format-picker">
+            <button type="button" id="fmt-2v2" class="format-btn active" data-format="2v2">
+              <strong>🛡️ 2v2 四人组队战</strong>
+              <small>两队掷骰比总点数 · 队友联动</small>
+            </button>
+            <button type="button" id="fmt-1v1" class="format-btn" data-format="1v1">
+              <strong>⚔️ 1v1 双人单挑</strong>
+              <small>经典石头剪刀布争夺行动点</small>
+            </button>
+          </div>
         </div>
 
         <label class="toggle-row">
@@ -51,10 +65,10 @@
 
         <div class="primary-actions">
           <button id="btn-create-pvp" class="btn btn-amber btn-lg">
-            <span>⚔️ 创建双人联机房间</span>
+            <span id="lbl-create-pvp">🛡️ 创建 2v2 联机房间</span>
           </button>
           <button id="btn-create-ai" class="btn btn-cyan btn-lg">
-            <span>🤖 单人 AI 人机练习</span>
+            <span id="lbl-create-ai">🤖 单人 AI 练习（2v2 补齐3名AI）</span>
           </button>
         </div>
 
@@ -70,14 +84,21 @@
     <!-- SCREEN 2: WAITING ROOM -->
     <main id="screen-waiting" class="screen screen-waiting hidden">
       <section class="waiting-card">
-        <div class="waiting-label">联机房间已创建 · 等待对手加入</div>
+        <div class="waiting-label" id="waiting-label">联机房间已创建 · 等待玩家加入</div>
         <div class="room-code-display" id="waiting-code">----</div>
         <div class="waiting-options" id="waiting-options"></div>
+
+        <!-- 2v2 Team Roster Board -->
+        <div id="team-roster" class="team-roster hidden"></div>
+
         <div class="waiting-actions">
           <button id="btn-copy-link" class="btn btn-amber">📋 复制邀请链接</button>
           <button id="btn-copy-code" class="btn btn-outline">复制房间号</button>
         </div>
-        <p class="waiting-tip">将链接或房间号发给好友，在手机或电脑浏览器打开即可直接进入三选一选角！</p>
+
+        <div id="waiting-host-controls" class="waiting-host-controls hidden"></div>
+
+        <p class="waiting-tip" id="waiting-tip">将链接或房间号发给好友，在手机或电脑浏览器打开即可加入房间！</p>
         <button id="btn-leave-waiting" class="btn btn-ghost">返回大厅</button>
       </section>
     </main>
@@ -87,6 +108,7 @@
       <div class="draft-header">
         <h2>秘密抽取身份牌 · 三选一</h2>
         <p id="draft-status">请从以下 3 名角色中选择 1 名作为本局出战身份</p>
+        <div id="draft-roster" class="draft-roster"></div>
       </div>
       <div id="draft-grid" class="draft-grid"></div>
     </main>
@@ -96,14 +118,14 @@
       <div class="battle-layout">
         <!-- Main Tactical Column -->
         <div class="battle-main">
-          <!-- Enemy & Self Compact HUD -->
-          <section class="hud-strip">
-            <div id="hud-me" class="hud-card hud-me" title="点击查看详情"></div>
+          <!-- Team HUD Strip (supports 1v1 and 2v2) -->
+          <section class="hud-strip" id="hud-strip">
+            <div id="hud-blue" class="hud-team-col"></div>
             <div class="hud-vs">
               <div class="round-pill" id="round-pill">第 1 局</div>
-              <div class="dist-pill" id="dist-pill">ΔX 0 · ΔZ 0</div>
+              <div class="dist-pill" id="dist-pill"></div>
             </div>
-            <div id="hud-enemy" class="hud-card hud-enemy" title="点击查看详情"></div>
+            <div id="hud-red" class="hud-team-col"></div>
           </section>
 
           <!-- 2D Side-View Tactical Grid (X: -6..6, Z: 1..0) -->
@@ -118,7 +140,7 @@
           <!-- Instant Free Actions Bar (Time Bomb / Golden Shield) -->
           <section id="instant-bar" class="instant-bar hidden"></section>
 
-          <!-- Interactive Command Deck (RPS / Action / Block Duel / Gameover) -->
+          <!-- Interactive Command Deck (RPS / Dice / Action / Block Duel / Gameover) -->
           <section id="command-deck" class="command-deck"></section>
         </div>
 
@@ -148,7 +170,7 @@
     </div>
   </div>
 
-  <script src="/shared/heroes.js?v=4"></script>
-  <script src="/app.js?v=4"></script>
+  <script src="/shared/heroes.js?v=5"></script>
+  <script src="/app.js?v=5"></script>
 </body>
 </html>
